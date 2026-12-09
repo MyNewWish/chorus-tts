@@ -1,0 +1,121 @@
+name: Publish image
+
+# Builds and pushes ghcr.io/<owner>/chorus-tts.
+#   full -> :latest, :<version>, :sha-<sha>            (every engine, ~27 GB)
+#   slim -> :slim, :<version>-slim, :sha-<sha>-slim     (qwen3 + kokoro + edge)
+# Triggers: a `v*` tag push, or "Run workflow" in the Actions tab.
+# Runner: GitHub-hosted ubuntu-latest by default (disk is freed first). Set the repository
+# variable PUBLISH_RUNNER (e.g. `self-hosted` or a larger-runner label) if the full image runs
+# out of disk.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: Which image(s) to build
+        type: choice
+        options: [both, full, slim]
+        default: both
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        shell: bash
+        run: |
+          full='{"variant":"full","suffix":"","latest":"true","extra":"chatterbox indextts cosyvoice f5 piper breezyvoice"}'
+          slim='{"variant":"slim","suffix":"-slim","latest":"false","extra":""}'
+          case "${{ inputs.variant || 'both' }}" in
+            full) items="$full" ;;
+            slim) items="$slim" ;;
+            *)    items="$slim,$full" ;;
+          esac
+          echo "matrix={\"include\":[$items]}" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: plan
+    name: publish (${{ matrix.variant }})
+    runs-on: ${{ vars.PUBLISH_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 1   # the two builds share most layers; sequential keeps disk/registry load sane
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Free disk space (GitHub-hosted only)
+        if: runner.environment == 'github-hosted'
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Disk before build
+        run: df -h /
+
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/chorus-tts
+          flavor: |
+            latest=false
+            suffix=${{ matrix.suffix }},onlatest=true
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-
+            type=raw,value=latest,enable=${{ matrix.latest == 'true' && (startsWith(github.ref, 'refs/tags/v') || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) }}
+            type=raw,value=slim,suffix=,enable=${{ matrix.variant == 'slim' && (startsWith(github.ref, 'refs/tags/v') || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          provenance: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            EXTRA_ENGINES=${{ matrix.extra }}
+            VERSION=${{ steps.meta.outputs.version }}
+            REVISION=${{ github.sha }}
+
+      - name: Disk after build
+        if: always()
+        run: df -h /
+
+      - name: Summary
+        run: |
+          {
+            echo "### chorus-tts (${{ matrix.variant }})"
+            echo '```'
+            echo "${{ steps.meta.outputs.tags }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

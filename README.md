@@ -65,7 +65,29 @@ docker run -d --name chorus-tts --gpus all -p 8000:8000 -v chorus-tts-data:/data
 
 ## Build and publish
 
-The image is about 27 GB with every engine; each extra engine adds its own Python environment. The usual flow is to build on a machine with Docker and push to a registry. GitHub-hosted Actions runners don't have the disk space for this image.
+There are two image variants:
+
+| Tag | Engines |
+|---|---|
+| `:latest`, `:<version>` | all nine (largest; one extra Python environment per worker engine) |
+| `:slim`, `:<version>-slim` | Qwen3, Kokoro, Edge (the in-process engines only) |
+
+### With GitHub Actions
+
+`.github/workflows/publish.yml` builds both variants and pushes them to `ghcr.io/mynewwish/chorus-tts`, using the built-in `GITHUB_TOKEN` (no personal token needed).
+
+* **Release:** push a version tag, which publishes `:1.0.0` and `:latest`, plus `:1.0.0-slim` and `:slim`:
+
+  ```bash
+  git tag v1.0.0 && git push origin v1.0.0
+  ```
+* **Manual:** Actions → *Publish image* → *Run workflow*, then pick `both`, `full` or `slim`.
+* **Runner:** GitHub-hosted `ubuntu-latest` by default. The workflow frees about 30 GB of preinstalled tooling first, which is enough for the slim image and only just enough for the full one.
+  * If the full build runs out of disk, set the repository variable `PUBLISH_RUNNER` to a larger runner label or `self-hosted`.
+  * A self-hosted Linux runner, for example in WSL Ubuntu next to Docker, has no disk limit.
+* **Cost:** private repos spend Actions minutes. The full build takes roughly 30–60 minutes.
+
+### From your machine
 
 1. **Log in to the registry** (once). GHCR needs a token with `write:packages`:
 
