@@ -106,7 +106,19 @@ curl localhost:8000/v1/audio/speech/batch -H 'content-type: application/json' -d
 `output: "json"` returns base64 audio per item. `output: "zip"` returns an archive plus `manifest.json`. A failed item does not fail the whole batch.
 Items are grouped by engine. Qwen3 items are fused into GPU batches of `MAX_BATCH_SIZE`. Clone items are batched per reference voice.
 
-Other endpoints: `GET /v1/models`, `GET /v1/audio/voices?engine=qwen3|kokoro|edge|clone`, `GET /health`, `GET /docs`.
+### Models, languages and voices
+
+```bash
+curl localhost:8000/v1/models              # every model: description, license, languages, voice_clone, instructions, loaded
+curl localhost:8000/v1/models/cosyvoice3   # one model (aliases like tts-1 resolve to DEFAULT_ENGINE)
+curl localhost:8000/v1/audio/languages     # language code -> models that support it
+curl "localhost:8000/v1/audio/voices?engine=kokoro&language=en-GB"   # filter by engine and/or language
+curl "localhost:8000/v1/audio/voices?engine=clone"                   # saved cloned voices only
+```
+
+Edge and Piper languages come from their voice catalogs. The other engines report a fixed list.
+
+Other endpoints: `GET /health`, `GET /docs` (OpenAPI UI).
 
 ## MCP (Streamable HTTP)
 
@@ -119,7 +131,7 @@ Endpoint: `http://<host>:8000/mcp` (stateless, JSON responses). Example client c
 
 Claude Code: `claude mcp add --transport http localtts http://localhost:8000/mcp`
 
-Tools: `text_to_speech`, `clone_voice_speech`, `design_voice_speech`, `batch_text_to_speech`, `list_voices`, `register_voice`, `delete_voice`.
+Tools: `text_to_speech`, `clone_voice_speech`, `design_voice_speech`, `batch_text_to_speech`, `list_models` (optionally filtered by language), `list_voices` (by engine and/or language), `register_voice`, `delete_voice`.
 Each result includes a JSON summary with a download URL under `/files/...`. Unless `include_audio=false`, the result also includes an MCP `audio` content block.
 Set `PUBLIC_BASE_URL` so the URLs are absolute and reachable by the client.
 

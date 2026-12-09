@@ -39,28 +39,41 @@ class WorkerSpec:
     chunk_chars: int | None = None   # split long text before sending (engine has no own splitter)
     openai_voices: dict | None = None
     description: str = ""
+    languages: tuple[str, ...] = ()
+    license: str = ""
+    instructions: bool = False
+    dynamic_languages: bool = False     # derive from the voice catalog (piper)
 
 
 SPECS: dict[str, WorkerSpec] = {
     "chatterbox": WorkerSpec(
         "chatterbox", "chatterbox", "chatterbox_worker.py", gpu=True, clone=True, chunk_chars=280,
-        description="Resemble AI Chatterbox (multilingual, 23 languages), zero-shot clone, emotion exaggeration"),
+        description="Resemble AI Chatterbox (multilingual, 23 languages), zero-shot clone, emotion exaggeration",
+        languages=("ar", "da", "de", "el", "en", "es", "fi", "fr", "he", "hi", "it", "ja", "ko", "ms", "nl", "no",
+                   "pl", "pt", "ru", "sv", "sw", "tr", "zh"), license="MIT"),
     "indextts2": WorkerSpec(
         "indextts2", "indextts", "indextts_worker.py", gpu=True, clone=True, cwd="/opt/src/index-tts",
-        description="IndexTTS-2 (zh/en), zero-shot clone with emotion control"),
+        description="IndexTTS-2 (zh/en), zero-shot clone with emotion control",
+        languages=("zh", "en"), license="bilibili Model Use License", instructions=True),
     "cosyvoice3": WorkerSpec(
         "cosyvoice3", "cosyvoice", "cosyvoice_worker.py", gpu=True, clone=True, cwd="/opt/src/CosyVoice",
-        description="Fun-CosyVoice3-0.5B, multilingual + Chinese dialects, zero-shot / cross-lingual clone, instruct"),
+        description="Fun-CosyVoice3-0.5B, multilingual + Chinese dialects (Cantonese, Sichuanese, ...), "
+                    "zero-shot / cross-lingual clone, instructions",
+        languages=("zh", "en", "ja", "ko", "de", "es", "fr", "it", "ru", "yue"), license="Apache-2.0",
+        instructions=True),
     "f5": WorkerSpec(
         "f5", "f5", "f5_worker.py", gpu=True, clone=True,
-        description="F5-TTS v1 Base (en/zh), flow-matching zero-shot clone (CC-BY-NC weights)"),
+        description="F5-TTS v1 Base (en/zh), flow-matching zero-shot clone (CC-BY-NC weights)",
+        languages=("en", "zh"), license="code MIT, weights CC-BY-NC-4.0"),
     "breezyvoice": WorkerSpec(
         "breezyvoice", "breezyvoice", "breezyvoice_worker.py", gpu=True, clone=True, cwd="/opt/src/BreezyVoice",
         description="BreezyVoice (MediaTek Research Breeze TTS), Taiwanese Mandarin zero-shot clone, "
-                    "bopomofo overrides like 好[:ㄏㄠ3]"),
+                    "bopomofo overrides like 好[:ㄏㄠ3]",
+        languages=("zh-TW", "en"), license="Apache-2.0"),
     "piper": WorkerSpec(
         "piper", "piper", "piper_worker.py", gpu=False, clone=False,
-        description="Piper (ONNX, CPU), many lightweight voices"),
+        description="Piper (ONNX, CPU), many lightweight voices; language follows the voice",
+        license="GPL-3.0 (voices vary)", dynamic_languages=True),
 }
 
 
@@ -129,6 +142,11 @@ class WorkerProcessEngine(Engine):
         self.spec = SPECS[name]
         self.name = name
         self.supports_clone = self.spec.clone
+        self.description = self.spec.description
+        self.languages = list(self.spec.languages)
+        self.license = self.spec.license
+        self.supports_instructions = self.spec.instructions
+        self.dynamic_languages = self.spec.dynamic_languages
         self.uses_gpu = self.spec.gpu
         self.port = port
         self.proc: asyncio.subprocess.Process | None = None

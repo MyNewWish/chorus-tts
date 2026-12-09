@@ -198,8 +198,47 @@ class TTSService:
         await asyncio.gather(*(run_group(e, idx) for e, idx in groups.items()))
         return results  # type: ignore[return-value]
 
+    # ------------------------------------------------------------- models
+    async def describe_model(self, engine: str) -> dict:
+        eng = self._engine(engine)
+        try:
+            langs = await eng.get_languages()
+        except Exception as e:  # noqa: BLE001
+            log.warning("languages for %s unavailable: %s", engine, e)
+            langs = list(eng.languages)
+        return {
+            "id": PUBLIC_MODEL_NAMES[engine], "object": "model", "owned_by": "localtts", "engine": engine,
+            "description": eng.description, "license": eng.license,
+            "languages": langs, "voice_clone": eng.supports_clone,
+            "instructions": eng.supports_instructions, "gpu": eng.uses_gpu,
+            "loaded": getattr(eng, "running", True), "default_voice": eng.default_voice(),
+            "default": engine == settings.default_engine,
+        }
+
+    async def list_models(self) -> list[dict]:
+        out = [{"id": m, "object": "model", "owned_by": "localtts", "alias_for": PUBLIC_MODEL_NAMES[
+            settings.default_engine], "description": "OpenAI-compatible alias for DEFAULT_ENGINE "
+            "(the voice can also select the engine)"} for m in ("tts-1", "tts-1-hd", "gpt-4o-mini-tts")]
+        out += list(await asyncio.gather(*(self.describe_model(e) for e in self.engines)))
+        return out
+
+    def resolve_model_id(self, model_id: str) -> str:
+        key = model_id.strip().lower()
+        if key in OPENAI_MODELS:
+            return settings.default_engine
+        if key in MODEL_ALIASES:
+            return MODEL_ALIASES[key]
+        raise UserError(f"unknown model '{model_id}'")
+
     # ------------------------------------------------------------- voices
-    async def list_voices(self, engine: str | None = None) -> list[dict]:
+    async def list_voices(self, engine: str | None = None, language: str | None = None) -> list[dict]:
+        out = await self._list_voices(engine)
+        if language:
+            want = language.lower().replace("_", "-")
+            out = [v for v in out if (v.get("language") or "").lower().replace("_", "-").startswith(want)]
+        return out
+
+    async def _list_voices(self, engine: str | None = None) -> list[dict]:
         out: list[dict] = []
         for meta in self.voices.list():
             if engine in (None, "qwen3", "clone"):

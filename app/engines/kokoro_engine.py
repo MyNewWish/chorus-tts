@@ -48,6 +48,9 @@ OPENAI_VOICE_MAP = {
 class KokoroEngine(Engine):
     name = "kokoro"
     uses_gpu = True
+    license = "Apache-2.0"
+    description = "Kokoro-82M: very fast preset voices; language follows the voice prefix"
+    languages = sorted({v[1] for v in PREFIX.values()})
 
     def __init__(self) -> None:
         self._pipelines: dict[str, object] = {}

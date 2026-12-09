@@ -86,19 +86,40 @@ async def create_speech_batch(req: BatchRequest):
 
 @router.get("/v1/models")
 async def list_models():
-    data = [{"id": m, "object": "model", "owned_by": "localtts"} for m in ("tts-1", "tts-1-hd", "gpt-4o-mini-tts")]
-    from .service import PUBLIC_MODEL_NAMES
+    """All models with description, license, supported languages and capabilities."""
+    return {"object": "list", "data": await service.list_models()}
 
-    for e, eng in service.engines.items():
-        data.append({"id": PUBLIC_MODEL_NAMES[e], "object": "model", "owned_by": "localtts",
-                     "voice_clone": eng.supports_clone,
-                     "loaded": getattr(eng, "running", True)})
-    return {"object": "list", "data": data}
+
+@router.get("/v1/models/{model_id}")
+async def get_model(model_id: str):
+    try:
+        engine = service.resolve_model_id(model_id)
+        return await service.describe_model(engine)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(404, str(e)) from e
+
+
+@router.get("/v1/audio/languages")
+async def list_languages():
+    """Language code -> list of models that support it."""
+    langs: dict[str, list[str]] = {}
+    for m in await service.list_models():
+        for lang in m.get("languages", []):
+            langs.setdefault(lang, []).append(m["id"])
+    return {"object": "list", "data": [{"language": k, "models": v} for k, v in sorted(langs.items())]}
 
 
 @router.get("/v1/audio/voices")
-async def list_voices(engine: str | None = None):
-    return {"object": "list", "data": await service.list_voices(engine)}
+async def list_voices(engine: str | None = None, language: str | None = None):
+    """Filter by engine (qwen3, kokoro, edge, ..., clone) and/or language prefix (en, zh-TW, ...)."""
+    try:
+        eng = None if engine in (None, "clone") else service.resolve_model_id(engine)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, str(e)) from e
+    voices = await service.list_voices(eng, language)
+    if engine == "clone":
+        voices = [v for v in voices if v.get("cloned")]
+    return {"object": "list", "data": voices}
 
 
 @router.post("/v1/audio/voices")

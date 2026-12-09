@@ -45,6 +45,19 @@ class Engine(ABC):
     name: str = "base"
     supports_clone: bool = False
     uses_gpu: bool = False
+    description: str = ""
+    license: str = ""
+    # Static list of supported language codes (BCP-47-ish). Engines whose
+    # languages depend on the voice catalog (Edge, Piper) derive them from voices.
+    languages: list[str] = []
+    supports_instructions: bool = False
+    dynamic_languages: bool = False
+
+    async def get_languages(self) -> list[str]:
+        if not self.dynamic_languages:
+            return list(self.languages)
+        langs = {v.language for v in await self.list_voices() if v.language}
+        return sorted(langs)
 
     async def load(self) -> None:  # pragma: no cover - default no-op
         return None

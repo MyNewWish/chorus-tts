@@ -171,6 +171,23 @@ async def batch_text_to_speech(items: list[dict], format: str = "mp3", include_a
 
 
 @mcp.tool()
+async def list_models(language: str | None = None) -> str:
+    """List TTS models (engines) with description, license, supported languages and capabilities
+    (voice_clone, instructions, loaded, default_voice).
+
+    Args:
+        language: Optional filter, e.g. "en", "zh", "zh-TW", "ja": only models supporting it.
+    """
+    models = await service.list_models()
+    if language:
+        want = language.lower().replace("_", "-")
+        models = [m for m in models if any(l.lower().replace("_", "-").startswith(want) or
+                                           want.startswith(l.lower().replace("_", "-"))
+                                           for l in m.get("languages", []))]
+    return json.dumps(models, ensure_ascii=False)
+
+
+@mcp.tool()
 async def list_voices(engine: str | None = None, language: str | None = None, limit: int = 200) -> str:
     """List available voices.
 
@@ -180,13 +197,11 @@ async def list_voices(engine: str | None = None, language: str | None = None, li
         language: Optional prefix filter, e.g. "en", "zh-CN".
         limit: Max voices to return.
     """
-    voices = await service.list_voices(None if engine == "clone" else engine)
+    eng = None if engine in (None, "clone") else service.resolve_model_id(engine)
+    voices = await service.list_voices(eng, language)
     if engine == "clone":
         voices = [v for v in voices if v.get("cloned")]
-    if language:
-        lang = language.lower()
-        voices = [v for v in voices if (v.get("language") or "").lower().startswith(lang)]
-    return json.dumps(voices[:limit])
+    return json.dumps(voices[:limit], ensure_ascii=False)
 
 
 @mcp.tool()

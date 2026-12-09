@@ -23,6 +23,9 @@ OPENAI_VOICE_MAP = {
 
 class EdgeEngine(Engine):
     name = "edge"
+    license = "Microsoft online service"
+    description = "Microsoft Edge neural voices (online); language follows the voice locale"
+    dynamic_languages = True
 
     def __init__(self) -> None:
         self._sem = asyncio.Semaphore(settings.edge_concurrency)

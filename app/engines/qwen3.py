@@ -78,6 +78,10 @@ class Qwen3Engine(Engine):
     name = "qwen3"
     supports_clone = True
     uses_gpu = True
+    supports_instructions = True
+    license = "Apache-2.0"
+    description = "Qwen3-TTS 12Hz: 9 built-in speakers, style instructions, 3-second voice cloning"
+    languages = ["zh", "en", "ja", "ko", "de", "fr", "ru", "pt", "es", "it"]
 
     def __init__(self) -> None:
         self.models: dict[str, object] = {}
