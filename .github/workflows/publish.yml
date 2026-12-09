@@ -1,12 +1,14 @@
 name: Publish image
 
 # Builds and pushes ghcr.io/<owner>/chorus-tts.
-#   full -> :latest, :<version>, :sha-<sha>            (every engine, ~27 GB)
+#   full -> :latest, :<version>, :sha-<sha>            (every engine)
 #   slim -> :slim, :<version>-slim, :sha-<sha>-slim     (qwen3 + kokoro + edge)
 # Triggers: a `v*` tag push, or "Run workflow" in the Actions tab.
-# Runner: GitHub-hosted ubuntu-latest by default (disk is freed first). Set the repository
-# variable PUBLISH_RUNNER (e.g. `self-hosted` or a larger-runner label) if the full image runs
-# out of disk.
+# Runners:
+#   slim -> GitHub-hosted ubuntu-latest (disk is freed first).
+#   full -> the runner named by the repository variable FULL_RUNNER (a self-hosted runner or a
+#           larger-runner label). Its build needs ~60 GB free disk (~45 GB uncompressed image),
+#           which a free hosted runner does not have, so without FULL_RUNNER it is skipped.
 
 on:
   push:
@@ -35,20 +37,28 @@ jobs:
     steps:
       - id: plan
         shell: bash
+        env:
+          FULL_RUNNER: ${{ vars.FULL_RUNNER }}
+          WANT: ${{ inputs.variant || 'both' }}
         run: |
-          full='{"variant":"full","suffix":"","latest":"true","extra":"chatterbox indextts cosyvoice f5 piper breezyvoice"}'
-          slim='{"variant":"slim","suffix":"-slim","latest":"false","extra":""}'
-          case "${{ inputs.variant || 'both' }}" in
-            full) items="$full" ;;
-            slim) items="$slim" ;;
-            *)    items="$slim,$full" ;;
-          esac
-          echo "matrix={\"include\":[$items]}" >> "$GITHUB_OUTPUT"
+          slim='{"variant":"slim","suffix":"-slim","latest":"false","extra":"","runner":"ubuntu-latest"}'
+          full="{\"variant\":\"full\",\"suffix\":\"\",\"latest\":\"true\",\"extra\":\"chatterbox indextts cosyvoice f5 piper breezyvoice\",\"runner\":\"${FULL_RUNNER}\"}"
+          items=()
+          [ "$WANT" != full ] && items+=("$slim")
+          if [ "$WANT" != slim ]; then
+            if [ -n "$FULL_RUNNER" ]; then
+              items+=("$full")
+            else
+              echo "::warning::Skipping the full image: set the repository variable FULL_RUNNER to a runner with ~60 GB free disk (self-hosted or larger runner)."
+            fi
+          fi
+          if [ ${#items[@]} -eq 0 ]; then echo "::error::Nothing to build"; exit 1; fi
+          (IFS=,; echo "matrix={\"include\":[${items[*]}]}") >> "$GITHUB_OUTPUT"
 
   publish:
     needs: plan
     name: publish (${{ matrix.variant }})
-    runs-on: ${{ vars.PUBLISH_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
     strategy:
       fail-fast: false

@@ -82,9 +82,9 @@ There are two image variants:
   git tag v1.0.0 && git push origin v1.0.0
   ```
 * **Manual:** Actions → *Publish image* → *Run workflow*, then pick `both`, `full` or `slim`.
-* **Runner:** GitHub-hosted `ubuntu-latest` by default. The workflow frees about 30 GB of preinstalled tooling first, which is enough for the slim image and only just enough for the full one.
-  * If the full build runs out of disk, set the repository variable `PUBLISH_RUNNER` to a larger runner label or `self-hosted`.
-  * A self-hosted Linux runner, for example in WSL Ubuntu next to Docker, has no disk limit.
+* **Runners:**
+  * **Slim** builds on GitHub-hosted `ubuntu-latest`, after the workflow frees preinstalled tooling.
+  * **Full** is about 45 GB uncompressed: one 6–8 GB Python environment per worker engine. Building it needs about 60 GB of free disk, which free hosted runners don't have. It builds only when the repository variable `FULL_RUNNER` names a runner that has the space: a self-hosted Linux runner (WSL Ubuntu next to Docker works) or a larger-runner label. Without that variable, full is skipped with a warning. You can also publish full from your machine with the scripts below.
 * **Cost:** private repos spend Actions minutes. The full build takes roughly 30–60 minutes.
 
 ### From your machine
