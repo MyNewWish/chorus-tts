@@ -1,6 +1,6 @@
 # AGENTS.md
 
-chorus-tts is a self-hosted TTS server for NVIDIA GPUs that ships as one Linux Docker image. It has an OpenAI-compatible REST API and an MCP server, served on port 8000. User-facing docs are in `README.md`; this file covers what you need in order to change the code.
+chorus-tts is a self-hosted TTS server for NVIDIA GPUs that ships as one Linux Docker image. It has an OpenAI-compatible REST API and an MCP server, served on port 8000. User-facing docs are in `README.md`; the human build, dev-loop and publish workflow is in `DEVELOPMENT.md`; this file covers what you need in order to change the code.
 
 ## Architecture
 
