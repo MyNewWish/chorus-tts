@@ -141,6 +141,9 @@ async def design_voice_speech(
 async def batch_text_to_speech(items: list[dict], format: str = "mp3", include_audio: bool = False) -> list[Any]:
     """Synthesize many texts in one call (GPU-batched). Returns a download URL per item.
 
+    All items must use the same engine: give every item the same `model` (or leave it out for the
+    default engine). A batch that mixes engines is rejected; send one batch per engine instead.
+
     Args:
         items: List of objects with keys: text (required), and optionally id, voice, model, language,
             instructions, speed, reference_audio, reference_text, options.

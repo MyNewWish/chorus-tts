@@ -186,13 +186,12 @@ curl localhost:8555/v1/audio/speech/batch -H 'content-type: application/json' -d
   "items": [
     {"id": "1", "input": "First line",  "voice": "Ryan"},
     {"id": "2", "input": "Second line", "voice": "Vivian", "language": "en"},
-    {"id": "3", "input": "Third line",  "voice": "alice"},
-    {"id": "4", "input": "Edge line",   "model": "edge-tts", "voice": "en-US-AriaNeural"}
+    {"id": "3", "input": "Third line",  "voice": "alice"}
   ]}'
 ```
 
 `output: "json"` returns base64 audio per item. `output: "zip"` returns an archive plus `manifest.json`. A failed item does not fail the whole batch.
-Items are grouped by engine. Qwen3 items are fused into GPU batches of `MAX_BATCH_SIZE`. Clone items are batched per reference voice.
+**A batch uses one engine.** Every item must resolve to the same engine (same `model`, or none for `DEFAULT_ENGINE`); a batch that mixes engines returns 400. Send one batch per engine instead. Qwen3 items are fused into GPU batches of `MAX_BATCH_SIZE` and may mix preset speakers and cloned voices.
 
 ### Models, languages and voices
 

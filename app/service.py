@@ -189,11 +189,16 @@ class TTSService:
                 built.append(await self.build(r))
             except Exception as e:  # noqa: BLE001
                 built.append(e)
-        # Group by engine so each engine can batch on the GPU.
+        # A batch targets exactly one engine. Mixing engines would load several models at once
+        # (add-on workers would bypass MAX_ACTIVE_WORKERS), so it is rejected up front.
         groups: dict[str, list[int]] = {}
         for i, b in enumerate(built):
             if not isinstance(b, Exception):
                 groups.setdefault(b[0], []).append(i)
+        if len(groups) > 1:
+            detail = "; ".join(f"{e}: items {', '.join(map(str, idx))}" for e, idx in groups.items())
+            raise UserError(f"a batch must use a single engine, but its items resolve to several ({detail}). "
+                            "Send one batch per engine (set the same `model` on every item).")
         results: list[SpeechOutput | Exception | None] = [
             b if isinstance(b, Exception) else None for b in built]
 

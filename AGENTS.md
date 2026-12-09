@@ -7,7 +7,7 @@ chorus-tts is a self-hosted TTS server for NVIDIA GPUs that ships as one Linux D
 Requests flow **API/MCP → `TTSService` → Engine → audio encode**.
 
 - `app/api.py` (REST) and `app/mcp_server.py` (MCP tools) are thin adapters. Both build a `SpeechRequest` and call `service` in `app/service.py`. Put new behaviour in the service so both surfaces get it.
-- `TTSService` owns routing: it maps a `model` alias, then the voice-name shape, to an engine, and turns a saved voice or `reference_audio` into a clone request. It also handles batching across engines and encoding through ffmpeg.
+- `TTSService` owns routing: it maps a `model` alias, then the voice-name shape, to an engine, and turns a saved voice or `reference_audio` into a clone request. It also runs batch requests, which must resolve to a single engine (`speak_batch` rejects a mix, since several workers would load at once), and encodes through ffmpeg.
 - An **engine** implements `Engine` (`app/engines/base.py`). Engines come in two kinds:
   - **In-process**: `qwen3`, `kokoro` and `edge` run inside the main venv (`/opt/venv`, Python 3.12, torch 2.8 cu128).
   - **Worker** (add-on): `chatterbox`, `indextts2`, `cosyvoice3`, `f5`, `piper` and `breezyvoice` each run in their own venv, because they pin incompatible torch/transformers versions. The default image ships **none** of them; users install them at runtime from `/ui` into `/data/envs/<env>` (source checkouts in `/data/src`). The `:full` image bakes them into `/opt/envs` and `/opt/src`. `app/manager.py` `env_dir()`/`src_dir()` look in `/data` first, then `/opt`.

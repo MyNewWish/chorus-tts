@@ -59,11 +59,10 @@ assert r.status_code == 200, r.text
 print("ok multipart clone")
 
 # --- batch
-items = [{"id": f"q{i}", "input": f"Batch sentence number {i}.", "voice": v}
+items = [{"id": f"q{i}", "model": "qwen3-tts", "input": f"Batch sentence number {i}.", "voice": v}
          for i, v in enumerate(["Ryan", "Vivian", "Serena", "Aiden", "testvoice", "testvoice"])]
-items += [{"id": "k", "model": "kokoro", "voice": "bf_emma", "input": "Kokoro in a batch."},
-          {"id": "e", "model": "edge-tts", "voice": "en-GB-SoniaNeural", "input": "Edge in a batch."},
-          {"id": "bad", "model": "kokoro", "voice": "nope", "input": "should fail"}]
+items += [{"id": "bad", "model": "qwen3-tts", "voice": "testvoice", "input": "should fail",
+           "reference_audio": "data:audio/wav;base64,AAAA"}]
 t = time.time()
 r = c.post("/v1/audio/speech/batch", json={"items": items, "output": "json"})
 assert r.status_code == 200, r.text
@@ -75,6 +74,15 @@ r = c.post("/v1/audio/speech/batch", json={"items": items[:3], "output": "zip"})
 assert r.status_code == 200 and r.content[:2] == b"PK"
 open(f"{OUT}/batch.zip", "wb").write(r.content)
 print("ok batch zip")
+r = c.post("/v1/audio/speech/batch", json={"items": [
+    {"model": "kokoro", "voice": "bf_emma", "input": "Kokoro in a batch."},
+    {"model": "kokoro", "voice": "am_adam", "input": "Another Kokoro line."}]})
+assert r.status_code == 200 and all(x["ok"] for x in r.json()["results"]), r.text
+print("ok kokoro batch")
+r = c.post("/v1/audio/speech/batch", json={"items": [
+    {"input": "one", "voice": "Ryan"}, {"model": "edge-tts", "voice": "en-GB-SoniaNeural", "input": "two"}]})
+assert r.status_code == 400 and "single engine" in r.text, (r.status_code, r.text)
+print("ok mixed-engine batch rejected")
 
 # --- MCP (Streamable HTTP, JSON-RPC)
 mh = {**H, "Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
@@ -97,6 +105,6 @@ kinds = [b["type"] for b in out["content"]]
 assert "audio" in kinds, out
 print("mcp text_to_speech:", json.loads(out["content"][0]["text"]))
 out = rpc("tools/call", {"name": "batch_text_to_speech", "arguments": {
-    "items": [{"text": "one", "voice": "Ryan"}, {"text": "two", "model": "kokoro", "voice": "af_bella"}]}}, i=4)
+    "items": [{"text": "one", "voice": "Ryan"}, {"text": "two", "voice": "Vivian"}]}}, i=4)
 print("mcp batch:", out["result"]["content"][0]["text"])
 print("ALL OK")
