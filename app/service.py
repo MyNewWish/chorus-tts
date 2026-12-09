@@ -1,0 +1,270 @@
+"""Engine routing, voice cloning resolution, batching and encoding."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+import re
+import time
+import uuid
+from dataclasses import dataclass
+
+from .audio import decode_audio, encode_audio, load_audio_source, media_type
+from .config import settings
+from .engines.base import Engine, SynthRequest, VoiceInfo
+from .schemas import SpeechRequest
+from .voices import VoiceStore
+
+log = logging.getLogger("localtts.service")
+
+MODEL_ALIASES = {
+    "qwen3": "qwen3", "qwen3-tts": "qwen3", "qwen": "qwen3", "qwen-tts": "qwen3",
+    "kokoro": "kokoro", "kokoro-82m": "kokoro",
+    "edge": "edge", "edge-tts": "edge",
+    "chatterbox": "chatterbox", "chatterbox-tts": "chatterbox",
+    "indextts2": "indextts2", "indextts-2": "indextts2", "index-tts": "indextts2", "indextts": "indextts2",
+    "cosyvoice3": "cosyvoice3", "cosyvoice": "cosyvoice3", "cosyvoice-3": "cosyvoice3",
+    "fun-cosyvoice3": "cosyvoice3",
+    "f5": "f5", "f5-tts": "f5", "f5tts": "f5",
+    "piper": "piper", "piper-tts": "piper",
+    "breezyvoice": "breezyvoice", "breezy": "breezyvoice", "breeze": "breezyvoice", "breeze-tts": "breezyvoice",
+    "breezyvoice-300m": "breezyvoice",
+}
+PUBLIC_MODEL_NAMES = {"qwen3": "qwen3-tts", "kokoro": "kokoro", "edge": "edge-tts", "chatterbox": "chatterbox",
+                      "indextts2": "indextts2", "cosyvoice3": "cosyvoice3", "f5": "f5-tts", "piper": "piper",
+                      "breezyvoice": "breezyvoice"}
+OPENAI_MODELS = {"tts-1", "tts-1-hd", "gpt-4o-mini-tts", "", "default"}
+KOKORO_VOICE_RE = re.compile(r"^[abefhijpz][fm]_[a-z]+$")
+PIPER_VOICE_RE = re.compile(r"^[a-z]{2,3}_[A-Z]{2}-[A-Za-z0-9_]+-(x_low|low|medium|high)$")
+
+
+class UserError(ValueError):
+    """Bad request (HTTP 400)."""
+
+
+@dataclass
+class SpeechOutput:
+    data: bytes
+    media_type: str
+    fmt: str
+    engine: str
+    duration: float
+
+
+class TTSService:
+    def __init__(self) -> None:
+        self.engines: dict[str, Engine] = {}
+        self.voices = VoiceStore(settings.voices_dir)
+        settings.outputs_dir.mkdir(parents=True, exist_ok=True)
+
+    # ------------------------------------------------------------- lifecycle
+    async def startup(self) -> None:
+        if "qwen3" in settings.engines:
+            from .engines.qwen3 import Qwen3Engine
+            self.engines["qwen3"] = Qwen3Engine()
+        if "kokoro" in settings.engines:
+            from .engines.kokoro_engine import KokoroEngine
+            self.engines["kokoro"] = KokoroEngine()
+        if "edge" in settings.engines:
+            from .engines.edge import EdgeEngine
+            self.engines["edge"] = EdgeEngine()
+        from .engines import worker as wk
+        for i, name in enumerate(wk.SPECS):
+            if name not in settings.engines:
+                continue
+            if not wk.available(name):
+                log.info("engine %s not built into this image (no env at %s); skipping",
+                         name, wk.env_python(wk.SPECS[name]))
+                continue
+            self.engines[name] = wk.WorkerProcessEngine(name, settings.worker_base_port + i)
+        if not self.engines:
+            raise RuntimeError("No engines enabled; set ENGINES")
+        if settings.default_engine not in self.engines:
+            settings.default_engine = next(iter(self.engines))
+        for name, eng in self.engines.items():
+            if name in settings.preload_engines:
+                t0 = time.time()
+                await eng.load()
+                log.info("engine %s ready in %.1fs", name, time.time() - t0)
+
+    async def shutdown(self) -> None:
+        from .engines.worker import manager
+        await manager.shutdown()
+
+    # ------------------------------------------------------------- routing
+    def _engine(self, name: str) -> Engine:
+        if name not in self.engines:
+            raise UserError(f"engine '{name}' is not enabled (enabled: {list(self.engines)})")
+        return self.engines[name]
+
+    def route(self, req: SpeechRequest) -> str:
+        model = (req.model or "").strip().lower()
+        if model in MODEL_ALIASES:
+            return MODEL_ALIASES[model]
+        if model not in OPENAI_MODELS:
+            raise UserError(f"unknown model '{req.model}'. Use tts-1 or one of "
+                            f"{[PUBLIC_MODEL_NAMES[e] for e in self.engines]}")
+        # OpenAI generic model name: infer engine from the request.
+        voice = (req.voice or "").strip()
+        if req.reference_audio or req.voice_design or self._stored_voice_name(voice):
+            return "qwen3"
+        if voice.endswith("Neural") and "edge" in self.engines:
+            return "edge"
+        if KOKORO_VOICE_RE.match(voice) and "kokoro" in self.engines:
+            return "kokoro"
+        if PIPER_VOICE_RE.match(voice) and "piper" in self.engines:
+            return "piper"
+        return settings.default_engine
+
+    def _stored_voice_name(self, voice: str | None) -> str | None:
+        if not voice:
+            return None
+        name = voice[6:] if voice.startswith("clone:") else voice
+        return name if self.voices.exists(name) else None
+
+    async def build(self, req: SpeechRequest) -> tuple[str, SynthRequest]:
+        text = (req.input or "").strip()
+        if not text:
+            raise UserError("input is empty")
+        if len(text) > settings.max_input_chars:
+            raise UserError(f"input longer than {settings.max_input_chars} characters")
+        engine = self.route(req)
+        self._engine(engine)
+        sreq = SynthRequest(text=text, voice=req.voice, language=req.language,
+                            instructions=req.instructions, speed=req.speed,
+                            voice_design=req.voice_design, options=req.options)
+        stored = self._stored_voice_name(req.voice)
+        if req.reference_audio:
+            try:
+                raw = await load_audio_source(req.reference_audio)
+                wav, sr = await asyncio.get_running_loop().run_in_executor(None, decode_audio, raw, 24000)
+            except Exception as e:  # noqa: BLE001
+                raise UserError(f"could not read reference_audio: {e}") from e
+            digest = hashlib.sha256(wav.tobytes() + (req.reference_text or "").encode()).hexdigest()[:24]
+            sreq.ref_audio, sreq.ref_text, sreq.clone_key = (wav, sr), req.reference_text, f"adhoc:{digest}"
+            sreq.voice = None
+        elif stored:
+            meta, ref = self.voices.get(stored)
+            sreq.ref_audio, sreq.ref_text = ref, meta.get("ref_text")
+            sreq.clone_key = f"voice:{stored}:{meta.get('sha')}"
+            sreq.voice = None
+            if not sreq.language and meta.get("language"):
+                sreq.language = meta["language"]
+        return engine, sreq
+
+    # ------------------------------------------------------------- synthesis
+    async def _encode(self, result, fmt: str, engine: str) -> SpeechOutput:
+        data = await asyncio.get_running_loop().run_in_executor(
+            None, encode_audio, result.audio, result.sample_rate, fmt)
+        return SpeechOutput(data=data, media_type=media_type(fmt), fmt=fmt, engine=engine,
+                            duration=round(len(result.audio) / result.sample_rate, 3))
+
+    async def speak(self, req: SpeechRequest) -> SpeechOutput:
+        engine, sreq = await self.build(req)
+        try:
+            result = await self.engines[engine].synthesize(sreq)
+        except (ValueError, KeyError) as e:
+            raise UserError(str(e)) from e
+        return await self._encode(result, req.response_format, engine)
+
+    async def speak_batch(self, reqs: list[SpeechRequest]) -> list[SpeechOutput | Exception]:
+        if len(reqs) > settings.max_batch_items:
+            raise UserError(f"batch too large (max {settings.max_batch_items} items)")
+        built: list[tuple[str, SynthRequest] | Exception] = []
+        for r in reqs:
+            try:
+                built.append(await self.build(r))
+            except Exception as e:  # noqa: BLE001
+                built.append(e)
+        # Group by engine so each engine can batch on the GPU.
+        groups: dict[str, list[int]] = {}
+        for i, b in enumerate(built):
+            if not isinstance(b, Exception):
+                groups.setdefault(b[0], []).append(i)
+        results: list[SpeechOutput | Exception | None] = [
+            b if isinstance(b, Exception) else None for b in built]
+
+        async def run_group(engine: str, idxs: list[int]) -> None:
+            outs = await self.engines[engine].synthesize_many([built[i][1] for i in idxs])  # type: ignore[index]
+            for i, o in zip(idxs, outs):
+                if isinstance(o, Exception):
+                    results[i] = o
+                else:
+                    try:
+                        results[i] = await self._encode(o, reqs[i].response_format, engine)
+                    except Exception as e:  # noqa: BLE001
+                        results[i] = e
+
+        await asyncio.gather(*(run_group(e, idx) for e, idx in groups.items()))
+        return results  # type: ignore[return-value]
+
+    # ------------------------------------------------------------- voices
+    async def list_voices(self, engine: str | None = None) -> list[dict]:
+        out: list[dict] = []
+        for meta in self.voices.list():
+            if engine in (None, "qwen3", "clone"):
+                out.append(VoiceInfo(id=meta["name"], engine="qwen3", name=meta["name"],
+                                     language=meta.get("language"), description=meta.get("description"),
+                                     cloned=True).as_dict())
+        for name, eng in self.engines.items():
+            if engine in (None, name):
+                out.extend(v.as_dict() for v in await eng.list_voices())
+        return out
+
+    async def create_voice(self, name: str, audio: bytes, ref_text: str | None, language: str | None,
+                           description: str | None, overwrite: bool) -> dict:
+        if "qwen3" not in self.engines:
+            raise UserError("voice cloning requires the qwen3 engine")
+        try:
+            meta = await asyncio.get_running_loop().run_in_executor(
+                None, lambda: self.voices.create(name, audio, ref_text, language, description, overwrite))
+        except FileExistsError as e:
+            raise UserError(str(e)) from e
+        except ValueError as e:
+            raise UserError(str(e)) from e
+        self._invalidate(name)
+        return meta
+
+    def delete_voice(self, name: str) -> bool:
+        ok = self.voices.delete(name)
+        self._invalidate(name)
+        return ok
+
+    def _invalidate(self, name: str) -> None:
+        eng = self.engines.get("qwen3")
+        if eng is not None and hasattr(eng, "invalidate_clone"):
+            eng.invalidate_clone(f"voice:{name}:")  # type: ignore[attr-defined]
+
+    # ------------------------------------------------------------- files
+    def save_output(self, out: SpeechOutput) -> str:
+        fid = f"{uuid.uuid4().hex}.{out.fmt}"
+        (settings.outputs_dir / fid).write_bytes(out.data)
+        return fid
+
+    def file_url(self, fid: str) -> str:
+        return f"{settings.public_base_url}/files/{fid}" if settings.public_base_url else f"/files/{fid}"
+
+    async def cleanup_loop(self) -> None:
+        while True:
+            try:
+                cutoff = time.time() - settings.output_ttl_seconds
+                for p in settings.outputs_dir.iterdir():
+                    if p.is_file() and p.stat().st_mtime < cutoff:
+                        p.unlink(missing_ok=True)
+            except Exception:  # noqa: BLE001
+                log.exception("cleanup failed")
+            await asyncio.sleep(600)
+
+    def health(self) -> dict:
+        info: dict = {"status": "ok", "engines": list(self.engines), "default_engine": settings.default_engine}
+        try:
+            import torch
+            if torch.cuda.is_available():
+                info["gpu"] = torch.cuda.get_device_name(0)
+                info["gpu_mem_allocated_mb"] = round(torch.cuda.memory_allocated() / 2**20)
+        except Exception:  # noqa: BLE001
+            pass
+        return info
+
+
+service = TTSService()

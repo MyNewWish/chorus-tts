@@ -1,0 +1,72 @@
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+
+import numpy as np
+
+
+@dataclass
+class SynthRequest:
+    text: str
+    voice: str | None = None            # engine-specific preset voice / speaker
+    language: str | None = None
+    instructions: str | None = None     # style / emotion prompt (Qwen3 CustomVoice & VoiceDesign)
+    speed: float = 1.0
+    # Voice cloning (Qwen3 Base). Either a stored voice or an ad-hoc reference.
+    clone_key: str | None = None        # cache key for the clone prompt
+    ref_audio: tuple[np.ndarray, int] | None = None
+    ref_text: str | None = None
+    voice_design: bool = False          # use the VoiceDesign model with `instructions`
+    options: dict | None = None         # engine-specific knobs (exaggeration, emo_vector, ...)
+
+
+@dataclass
+class SynthResult:
+    audio: np.ndarray  # mono float32
+    sample_rate: int
+
+
+@dataclass
+class VoiceInfo:
+    id: str
+    engine: str
+    name: str
+    language: str | None = None
+    gender: str | None = None
+    description: str | None = None
+    cloned: bool = False
+
+    def as_dict(self) -> dict:
+        return {k: v for k, v in self.__dict__.items() if v is not None}
+
+
+class Engine(ABC):
+    name: str = "base"
+    supports_clone: bool = False
+    uses_gpu: bool = False
+
+    async def load(self) -> None:  # pragma: no cover - default no-op
+        return None
+
+    @abstractmethod
+    async def synthesize(self, req: SynthRequest) -> SynthResult: ...
+
+    async def synthesize_many(self, reqs: list[SynthRequest]) -> list[SynthResult | Exception]:
+        """Default: run sequentially. GPU engines override with real batching."""
+        out: list[SynthResult | Exception] = []
+        for r in reqs:
+            try:
+                out.append(await self.synthesize(r))
+            except Exception as e:  # noqa: BLE001
+                out.append(e)
+        return out
+
+    @abstractmethod
+    async def list_voices(self) -> list[VoiceInfo]: ...
+
+    def default_voice(self) -> str | None:
+        return None
+
+    def map_openai_voice(self, voice: str) -> str | None:
+        return None

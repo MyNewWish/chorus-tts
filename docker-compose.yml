@@ -1,0 +1,35 @@
+services:
+  localtts:
+    build:
+      context: .
+      args:
+        EXTRA_ENGINES: "chatterbox indextts cosyvoice f5 piper breezyvoice"
+    image: localtts:latest
+    container_name: localtts
+    ports:
+      - "8000:8000"
+    environment:
+      ENGINES: qwen3,kokoro,edge
+      DEFAULT_ENGINE: qwen3
+      QWEN_MODEL_SIZE: 1.7B          # or 0.6B for less VRAM
+      QWEN_ENABLE_DESIGN: "false"    # true loads the 1.7B VoiceDesign model too
+      PRELOAD_ENGINES: qwen3,kokoro,edge   # others (chatterbox, indextts2, cosyvoice3, f5, breezyvoice, piper) load on demand
+      MAX_ACTIVE_WORKERS: "1"        # GPU worker engines kept loaded at once (raise on 24 GB+ GPUs)
+      WORKER_IDLE_SECONDS: "900"
+      MAX_BATCH_SIZE: "8"
+      BATCH_WAIT_MS: "30"
+      PUBLIC_BASE_URL: http://localhost:8000
+      # API_KEY: change-me          # enables Bearer auth on /v1 and /mcp
+    volumes:
+      - tts-data:/data               # HF model cache, cloned voices, generated files
+    restart: unless-stopped
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+volumes:
+  tts-data:

@@ -1,0 +1,67 @@
+"""FastAPI entrypoint: OpenAI-compatible REST API + MCP (Streamable HTTP) on one port."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hmac
+import logging
+import os
+
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from .api import router
+from .config import settings
+from .mcp_server import build_http_app, mcp
+from .service import service
+
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"),
+                    format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("localtts")
+
+mcp_app = build_http_app()  # serves /mcp
+
+
+@contextlib.asynccontextmanager
+async def lifespan(_: FastAPI):
+    await service.startup()
+    cleanup = asyncio.create_task(service.cleanup_loop())
+    async with mcp.session_manager.run():
+        log.info("localtts ready: engines=%s default=%s", list(service.engines), settings.default_engine)
+        yield
+    cleanup.cancel()
+    await service.shutdown()
+
+
+app = FastAPI(title="localtts", version="1.0.0", lifespan=lifespan,
+              description="OpenAI-compatible TTS (Qwen3-TTS, Kokoro, Edge TTS) with voice cloning, "
+                          "batching and an MCP endpoint at /mcp")
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
+                   expose_headers=["X-TTS-Engine", "X-Audio-Duration", "Mcp-Session-Id"])
+
+OPEN_PATHS = {"/health", "/docs", "/openapi.json", "/redoc"}
+
+
+@app.middleware("http")
+async def auth(request: Request, call_next):
+    if settings.api_key and request.url.path not in OPEN_PATHS and request.method != "OPTIONS" \
+            and not request.url.path.startswith("/files/"):
+        header = request.headers.get("authorization", "")
+        token = header[7:] if header.lower().startswith("bearer ") else request.headers.get("x-api-key", "")
+        if not hmac.compare_digest(token.encode(), settings.api_key.encode()):
+            return JSONResponse({"error": {"message": "invalid API key", "type": "auth_error"}}, status_code=401)
+    return await call_next(request)
+
+
+app.include_router(router)
+app.mount("/", mcp_app)  # must be last: FastAPI routes above take precedence
+
+
+def run() -> None:
+    uvicorn.run("app.main:app", host=settings.host, port=settings.port, log_level="info")
+
+
+if __name__ == "__main__":
+    run()

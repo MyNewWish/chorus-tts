@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.env.*
+data/
+out/
+*.wav
+*.mp3
+*.zip
+.idea/
+.vscode/
+.claude/settings.local.json

@@ -1,0 +1,141 @@
+"""OpenAI-compatible REST API."""
+from __future__ import annotations
+
+import base64
+import io
+import json
+import zipfile
+
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, Response
+
+from .config import settings
+from .schemas import BatchRequest, BatchResponse, BatchResultItem, SpeechRequest
+from .service import UserError, service
+
+router = APIRouter()
+
+
+def _err(e: Exception) -> HTTPException:
+    status = 400 if isinstance(e, UserError) else 500
+    return HTTPException(status_code=status, detail={"error": {"message": str(e), "type": type(e).__name__}})
+
+
+@router.post("/v1/audio/speech")
+async def create_speech(req: SpeechRequest):
+    try:
+        out = await service.speak(req)
+    except Exception as e:  # noqa: BLE001
+        raise _err(e) from e
+    return Response(content=out.data, media_type=out.media_type,
+                    headers={"X-TTS-Engine": out.engine, "X-Audio-Duration": str(out.duration)})
+
+
+@router.post("/v1/audio/speech/clone")
+async def create_speech_clone(
+    input: str = Form(...),
+    reference_audio: UploadFile = File(...),
+    reference_text: str | None = Form(None),
+    language: str | None = Form(None),
+    response_format: str = Form("mp3"),
+    speed: float = Form(1.0),
+):
+    """Multipart convenience endpoint: upload a reference clip and get the cloned speech."""
+    data = await reference_audio.read()
+    try:
+        req = SpeechRequest(model="qwen3-tts", input=input, response_format=response_format,  # type: ignore[arg-type]
+                            speed=speed, language=language, reference_text=reference_text,
+                            reference_audio=base64.b64encode(data).decode())
+        out = await service.speak(req)
+    except Exception as e:  # noqa: BLE001
+        raise _err(e) from e
+    return Response(content=out.data, media_type=out.media_type,
+                    headers={"X-TTS-Engine": out.engine, "X-Audio-Duration": str(out.duration)})
+
+
+@router.post("/v1/audio/speech/batch", response_model=BatchResponse)
+async def create_speech_batch(req: BatchRequest):
+    if not req.items:
+        raise HTTPException(400, "items is empty")
+    try:
+        outs = await service.speak_batch(list(req.items))
+    except Exception as e:  # noqa: BLE001
+        raise _err(e) from e
+
+    results = []
+    for i, (item, out) in enumerate(zip(req.items, outs)):
+        rid = item.id or str(i)
+        if isinstance(out, Exception):
+            results.append(BatchResultItem(id=rid, index=i, ok=False, error=str(out)))
+        else:
+            results.append(BatchResultItem(
+                id=rid, index=i, ok=True, engine=out.engine, response_format=out.fmt, duration=out.duration,
+                audio_base64=base64.b64encode(out.data).decode() if req.output == "json" else None))
+
+    if req.output == "zip":
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+            for r, out in zip(results, outs):
+                if r.ok:
+                    zf.writestr(f"{r.index:04d}_{r.id}.{r.response_format}", out.data)  # type: ignore[union-attr]
+            zf.writestr("manifest.json", json.dumps([r.model_dump(exclude_none=True) for r in results], indent=2))
+        return Response(buf.getvalue(), media_type="application/zip",
+                        headers={"Content-Disposition": 'attachment; filename="speech_batch.zip"'})
+    return BatchResponse(results=results)
+
+
+@router.get("/v1/models")
+async def list_models():
+    data = [{"id": m, "object": "model", "owned_by": "localtts"} for m in ("tts-1", "tts-1-hd", "gpt-4o-mini-tts")]
+    from .service import PUBLIC_MODEL_NAMES
+
+    for e, eng in service.engines.items():
+        data.append({"id": PUBLIC_MODEL_NAMES[e], "object": "model", "owned_by": "localtts",
+                     "voice_clone": eng.supports_clone,
+                     "loaded": getattr(eng, "running", True)})
+    return {"object": "list", "data": data}
+
+
+@router.get("/v1/audio/voices")
+async def list_voices(engine: str | None = None):
+    return {"object": "list", "data": await service.list_voices(engine)}
+
+
+@router.post("/v1/audio/voices")
+async def create_voice(
+    name: str = Form(...),
+    audio: UploadFile = File(..., description="3-10s clean reference clip"),
+    reference_text: str | None = Form(None),
+    language: str | None = Form(None),
+    description: str | None = Form(None),
+    overwrite: bool = Form(False),
+):
+    try:
+        meta = await service.create_voice(name, await audio.read(), reference_text, language, description, overwrite)
+    except Exception as e:  # noqa: BLE001
+        raise _err(e) from e
+    return meta
+
+
+@router.delete("/v1/audio/voices/{name}")
+async def delete_voice(name: str):
+    try:
+        ok = service.delete_voice(name)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    if not ok:
+        raise HTTPException(404, f"voice '{name}' not found")
+    return {"deleted": name}
+
+
+@router.get("/files/{fid}")
+async def get_file(fid: str):
+    path = (settings.outputs_dir / fid).resolve()
+    if path.parent != settings.outputs_dir.resolve() or not path.is_file():
+        raise HTTPException(404, "not found")
+    return FileResponse(path)
+
+
+@router.get("/health")
+async def health():
+    return service.health()
