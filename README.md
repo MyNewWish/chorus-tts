@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/banner.svg" alt="chorus-tts: many text-to-speech engines, one local server" width="100%"></p>
+
 # chorus-tts
 
 **Many text-to-speech engines, one local server, no Python setup.**
