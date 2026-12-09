@@ -9,7 +9,7 @@ from ..audio import decode_audio
 from ..config import settings
 from .base import Engine, SynthRequest, SynthResult, VoiceInfo
 
-log = logging.getLogger("localtts.edge")
+log = logging.getLogger("chorus-tts.edge")
 
 OPENAI_VOICE_MAP = {
     "alloy": "en-US-AvaMultilingualNeural", "ash": "en-US-AndrewMultilingualNeural",

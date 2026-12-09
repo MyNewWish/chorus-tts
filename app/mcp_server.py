@@ -24,7 +24,7 @@ Use list_voices to discover voices. Clone a voice once with register_voice, then
 Audio is returned inline (base64) and as a download URL."""
 
 
-mcp = MCPServer("localtts", instructions=INSTRUCTIONS, version="1.0.0")
+mcp = MCPServer("chorus-tts", instructions=INSTRUCTIONS, version="1.0.0")
 
 
 def build_http_app():

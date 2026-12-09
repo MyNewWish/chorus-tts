@@ -1,6 +1,6 @@
-# localtts
+# chorus-tts
 
-Self-hosted text-to-speech service for NVIDIA GPUs, packaged as one Linux Docker image.
+Many TTS engines, one voice: a self-hosted text-to-speech service for NVIDIA GPUs, packaged as one Linux Docker image.
 
 * **OpenAI-compatible** `POST /v1/audio/speech` (drop-in for the OpenAI SDK).
 * **MCP server** over Streamable HTTP at `/mcp`. There is no stdio transport.
@@ -49,8 +49,8 @@ Requires the NVIDIA Container Toolkit. VRAM: about 10 GB with both 1.7B Qwen3 mo
 Plain `docker run`:
 
 ```bash
-docker build -t localtts .
-docker run --gpus all -p 8000:8000 -v tts-data:/data localtts
+docker build -t chorus-tts .
+docker run --gpus all -p 8000:8000 -v tts-data:/data chorus-tts
 ```
 
 To bake weights into the image, build with `--build-arg PRELOAD_WEIGHTS=1`.
@@ -125,11 +125,11 @@ Other endpoints: `GET /health`, `GET /docs` (OpenAPI UI).
 Endpoint: `http://<host>:8000/mcp` (stateless, JSON responses). Example client config:
 
 ```json
-{ "mcpServers": { "localtts": { "type": "http", "url": "http://localhost:8000/mcp",
+{ "mcpServers": { "chorus-tts": { "type": "http", "url": "http://localhost:8000/mcp",
   "headers": { "Authorization": "Bearer <API_KEY>" } } } }
 ```
 
-Claude Code: `claude mcp add --transport http localtts http://localhost:8000/mcp`
+Claude Code: `claude mcp add --transport http chorus-tts http://localhost:8000/mcp`
 
 Tools: `text_to_speech`, `clone_voice_speech`, `design_voice_speech`, `batch_text_to_speech`, `list_models` (optionally filtered by language), `list_voices` (by engine and/or language), `register_voice`, `delete_voice`.
 Each result includes a JSON summary with a download URL under `/files/...`. Unless `include_audio=false`, the result also includes an MCP `audio` content block.

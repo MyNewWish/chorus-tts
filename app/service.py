@@ -15,7 +15,7 @@ from .engines.base import Engine, SynthRequest, VoiceInfo
 from .schemas import SpeechRequest
 from .voices import VoiceStore
 
-log = logging.getLogger("localtts.service")
+log = logging.getLogger("chorus-tts.service")
 
 MODEL_ALIASES = {
     "qwen3": "qwen3", "qwen3-tts": "qwen3", "qwen": "qwen3", "qwen-tts": "qwen3",
@@ -207,7 +207,7 @@ class TTSService:
             log.warning("languages for %s unavailable: %s", engine, e)
             langs = list(eng.languages)
         return {
-            "id": PUBLIC_MODEL_NAMES[engine], "object": "model", "owned_by": "localtts", "engine": engine,
+            "id": PUBLIC_MODEL_NAMES[engine], "object": "model", "owned_by": "chorus-tts", "engine": engine,
             "description": eng.description, "license": eng.license,
             "languages": langs, "voice_clone": eng.supports_clone,
             "instructions": eng.supports_instructions, "gpu": eng.uses_gpu,
@@ -216,7 +216,7 @@ class TTSService:
         }
 
     async def list_models(self) -> list[dict]:
-        out = [{"id": m, "object": "model", "owned_by": "localtts", "alias_for": PUBLIC_MODEL_NAMES[
+        out = [{"id": m, "object": "model", "owned_by": "chorus-tts", "alias_for": PUBLIC_MODEL_NAMES[
             settings.default_engine], "description": "OpenAI-compatible alias for DEFAULT_ENGINE "
             "(the voice can also select the engine)"} for m in ("tts-1", "tts-1-hd", "gpt-4o-mini-tts")]
         out += list(await asyncio.gather(*(self.describe_model(e) for e in self.engines)))

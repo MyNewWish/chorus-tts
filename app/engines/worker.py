@@ -25,7 +25,7 @@ from ..audio import change_speed, chunk_text, concat
 from ..config import settings
 from .base import Engine, SynthRequest, SynthResult, VoiceInfo
 
-log = logging.getLogger("localtts.worker")
+log = logging.getLogger("chorus-tts.worker")
 
 
 @dataclass(frozen=True)

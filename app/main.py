@@ -19,7 +19,7 @@ from .service import service
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-log = logging.getLogger("localtts")
+log = logging.getLogger("chorus-tts")
 
 mcp_app = build_http_app()  # serves /mcp
 
@@ -29,15 +29,16 @@ async def lifespan(_: FastAPI):
     await service.startup()
     cleanup = asyncio.create_task(service.cleanup_loop())
     async with mcp.session_manager.run():
-        log.info("localtts ready: engines=%s default=%s", list(service.engines), settings.default_engine)
+        log.info("chorus-tts ready: engines=%s default=%s", list(service.engines), settings.default_engine)
         yield
     cleanup.cancel()
     await service.shutdown()
 
 
-app = FastAPI(title="localtts", version="1.0.0", lifespan=lifespan,
-              description="OpenAI-compatible TTS (Qwen3-TTS, Kokoro, Edge TTS) with voice cloning, "
-                          "batching and an MCP endpoint at /mcp")
+app = FastAPI(title="chorus-tts", version="1.0.0", lifespan=lifespan,
+              description="Many TTS engines behind one OpenAI-compatible API and an MCP endpoint at /mcp: "
+                          "Qwen3-TTS, Kokoro, Edge TTS, Chatterbox, IndexTTS-2, CosyVoice 3, F5-TTS, "
+                          "BreezyVoice and Piper, with voice cloning and batching")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
                    expose_headers=["X-TTS-Engine", "X-Audio-Duration", "Mcp-Session-Id"])
 

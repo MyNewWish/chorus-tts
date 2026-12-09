@@ -1,6 +1,6 @@
 # AGENTS.md
 
-localtts is a self-hosted TTS server for NVIDIA GPUs that ships as one Linux Docker image. It has an OpenAI-compatible REST API and an MCP server, served on port 8000. User-facing docs are in `README.md`; this file covers what you need in order to change the code.
+chorus-tts is a self-hosted TTS server for NVIDIA GPUs that ships as one Linux Docker image. It has an OpenAI-compatible REST API and an MCP server, served on port 8000. User-facing docs are in `README.md`; this file covers what you need in order to change the code.
 
 ## Architecture
 
@@ -33,14 +33,14 @@ Requests flow **API/MCP → `TTSService` → Engine → audio encode**.
 Build once, then iterate without rebuilding by mounting source over the image:
 
 ```bash
-docker build -t localtts:latest .
-MSYS_NO_PATHCONV=1 docker run -d --name localtts-test --gpus all -p 8000:8000 \
-  -v localtts-data:/data -v D:/repo/localtts/app:/srv/app -v D:/repo/localtts/workers:/srv/workers \
-  -e PUBLIC_BASE_URL=http://localhost:8000 localtts:latest
+docker build -t chorus-tts:latest .
+MSYS_NO_PATHCONV=1 docker run -d --name chorus-tts-test --gpus all -p 8000:8000 \
+  -v chorus-tts-data:/data -v "$(pwd -W 2>/dev/null || pwd)/app:/srv/app" -v "$(pwd -W 2>/dev/null || pwd)/workers:/srv/workers" \
+  -e PUBLIC_BASE_URL=http://localhost:8000 chorus-tts:latest
 ```
 
 - Restart the container after editing `app/`. A worker picks up `workers/` edits the next time it starts.
-- The `localtts-data` volume caches model weights, so keep it.
+- The `chorus-tts-data` volume caches model weights, so keep it.
 - Rebuild the image only when you change the Dockerfile or the requirements.
 
 ## Verification
@@ -49,14 +49,14 @@ A change is **done** when both smoke tests are green against a running container
 
 - `python scripts/smoke_test.py http://localhost:8000 <out_dir>` must end with `ALL OK`. It covers the core engines, cloning, batch requests and MCP.
 - `python scripts/smoke_extra.py http://localhost:8000 <out_dir> <engine...>` must end with `FAILURES: 0` for every worker engine you touched. The first run of an engine downloads its weights, so expect minutes.
-- Check `docker logs localtts-test` for tracebacks. After a batching change, also check that the logged `qwen3 ... batch=N` sizes are greater than 1.
+- Check `docker logs chorus-tts-test` for tracebacks. After a batching change, also check that the logged `qwen3 ... batch=N` sizes are greater than 1.
 
 Write test output (wav/mp3) to a scratch directory, never into the repo.
 
 ## Adding an engine
 
 1. **Pick the kind.** If the engine's dependencies install into `/opt/venv` without changing torch or transformers, write an in-process engine class. Otherwise make it a worker.
-2. **Worker env.** Add a gated `RUN` block to the Dockerfile that creates `/opt/envs/<env>`, and add the name to the `EXTRA_ENGINES` default in both the Dockerfile and `docker-compose.yml`. Done when `docker run --rm --entrypoint /opt/envs/<env>/bin/python localtts:latest -c "import <pkg>"` succeeds.
+2. **Worker env.** Add a gated `RUN` block to the Dockerfile that creates `/opt/envs/<env>`, and add the name to the `EXTRA_ENGINES` default in both the Dockerfile and `docker-compose.yml`. Done when `docker run --rm --entrypoint /opt/envs/<env>/bin/python chorus-tts:latest -c "import <pkg>"` succeeds.
 3. **Worker script.** Write `workers/<name>_worker.py`: subclass `WorkerEngine`, implement `load`, `synth` and `voices`, and call `serve(...)`. `voices()` must work without loading the model, because `--list-voices` uses it. Read model knobs from `item["options"]`.
 4. **Register it.** This step is done when the engine appears in `GET /v1/models` with correct metadata. To get there:
    - Add a `WorkerSpec` in `app/engines/worker.py` with `languages`, `license`, `clone`, `instructions` and `cwd`.

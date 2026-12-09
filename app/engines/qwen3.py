@@ -23,7 +23,7 @@ from ..audio import change_speed, chunk_text, concat, to_float32
 from ..config import settings
 from .base import Engine, SynthRequest, SynthResult, VoiceInfo
 
-log = logging.getLogger("localtts.qwen3")
+log = logging.getLogger("chorus-tts.qwen3")
 
 LANG_MAP = {
     "auto": "Auto", "zh": "Chinese", "cn": "Chinese", "en": "English", "ja": "Japanese",

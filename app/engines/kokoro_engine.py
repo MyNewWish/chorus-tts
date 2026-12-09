@@ -10,7 +10,7 @@ import numpy as np
 from ..config import settings
 from .base import Engine, SynthRequest, SynthResult, VoiceInfo
 
-log = logging.getLogger("localtts.kokoro")
+log = logging.getLogger("chorus-tts.kokoro")
 
 SAMPLE_RATE = 24000
 
