@@ -38,22 +38,67 @@ Chatterbox, IndexTTS-2, CosyVoice 3, F5-TTS, BreezyVoice and Piper pin incompati
 
 ## Run
 
+Requirements: an NVIDIA GPU (about 10 GB VRAM for the defaults), the NVIDIA driver, and Docker with the NVIDIA Container Toolkit. The image is private on GHCR, so log in once with a token that has `read:packages`:
+
 ```bash
-docker compose up -d --build
-# first start downloads ~10 GB of weights into the `tts-data` volume
+docker login ghcr.io
+```
+
+Then start it with Compose, which pulls the published image and runs it with defaults:
+
+```bash
+docker compose up -d
 curl localhost:8000/health
 ```
 
-Requires the NVIDIA Container Toolkit. VRAM: about 10 GB with both 1.7B Qwen3 models plus Kokoro. Use `QWEN_MODEL_SIZE=0.6B` on smaller GPUs.
-
-Plain `docker run`:
+Or with plain `docker run`:
 
 ```bash
-docker build -t chorus-tts .
-docker run --gpus all -p 8000:8000 -v tts-data:/data chorus-tts
+docker run -d --name chorus-tts --gpus all -p 8000:8000 -v chorus-tts-data:/data --restart unless-stopped ghcr.io/mynewwish/chorus-tts:latest
 ```
 
-To bake weights into the image, build with `--build-arg PRELOAD_WEIGHTS=1`.
+* No configuration is required.
+* The first start downloads about 10 GB of weights for Qwen3 and Kokoro into the `chorus-tts-data` volume. Readiness is reported on `/health` and in the container health status.
+* Other engines download their weights on first use.
+* `restart: unless-stopped` brings the container back after a reboot.
+* Override any setting with environment variables (see [Configuration](#configuration-env)), or with a `.env` file next to `docker-compose.yml`, for example `CHORUS_PORT=9000`, `API_KEY=...`, `QWEN_MODEL_SIZE=0.6B`.
+
+## Build and publish
+
+The image is about 27 GB with every engine; each extra engine adds its own Python environment. The usual flow is to build on a machine with Docker and push to a registry. GitHub-hosted Actions runners don't have the disk space for this image.
+
+1. **Log in to the registry** (once). GHCR needs a token with `write:packages`:
+
+   ```bash
+   gh auth refresh -h github.com -s write:packages
+   gh auth token | docker login ghcr.io -u <github-login> --password-stdin
+   ```
+
+2. **Build and push.** The scripts tag the image `:<git-sha>`, `:latest` and, if `VERSION` is set, `:<version>`:
+
+   ```powershell
+   ./scripts/publish.ps1 -Version 1.0.0        # Windows / PowerShell
+   ```
+   ```bash
+   VERSION=1.0.0 scripts/publish.sh            # Linux / macOS
+   ```
+
+   Options:
+   * `-NoPush` / `NO_PUSH=1` builds and tags without pushing.
+   * `-ExtraEngines "chatterbox piper"` / `EXTRA_ENGINES=...` builds a smaller image.
+   * `-Image docker.io/<user>/chorus-tts` / `IMAGE=...` uses another registry.
+
+3. **Check it** on any GPU host with `docker compose pull && docker compose up -d`.
+
+The `org.opencontainers.image.source` label links the GHCR package to this repo, so the package inherits the repo's (private) visibility. To make it public, change the visibility in the package settings on GitHub.
+
+To build from source without publishing:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+```
+
+To bake the Qwen3 and Kokoro weights into the image (bigger image, no download on first start), add `--build-arg PRELOAD_WEIGHTS=1`.
 
 ## OpenAI-compatible API
 

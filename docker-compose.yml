@@ -1,28 +1,28 @@
+# Run the published image:   docker compose up -d
+# Build it locally instead:   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+# Optional overrides go in a .env file next to this one (CHORUS_IMAGE, CHORUS_PORT, PUBLIC_BASE_URL, API_KEY, ...).
 services:
   chorus-tts:
-    build:
-      context: .
-      args:
-        EXTRA_ENGINES: "chatterbox indextts cosyvoice f5 piper breezyvoice"
-    image: chorus-tts:latest
+    image: ${CHORUS_IMAGE:-ghcr.io/mynewwish/chorus-tts:latest}
+    pull_policy: missing
     container_name: chorus-tts
     ports:
-      - "8000:8000"
+      - "${CHORUS_PORT:-8000}:8000"
     environment:
-      ENGINES: qwen3,kokoro,edge,chatterbox,indextts2,cosyvoice3,f5,piper,breezyvoice
-      DEFAULT_ENGINE: qwen3
-      QWEN_MODEL_SIZE: 1.7B          # or 0.6B for less VRAM
-      QWEN_ENABLE_DESIGN: "false"    # true loads the 1.7B VoiceDesign model too
-      PRELOAD_ENGINES: qwen3,kokoro,edge   # others (chatterbox, indextts2, cosyvoice3, f5, breezyvoice, piper) load on demand
-      MAX_ACTIVE_WORKERS: "1"        # GPU worker engines kept loaded at once (raise on 24 GB+ GPUs)
-      WORKER_IDLE_SECONDS: "900"
-      MAX_BATCH_SIZE: "8"
-      BATCH_WAIT_MS: "30"
-      PUBLIC_BASE_URL: http://localhost:8000
-      # API_KEY: change-me          # enables Bearer auth on /v1 and /mcp
+      ENGINES: ${ENGINES:-qwen3,kokoro,edge,chatterbox,indextts2,cosyvoice3,f5,piper,breezyvoice}
+      DEFAULT_ENGINE: ${DEFAULT_ENGINE:-qwen3}
+      QWEN_MODEL_SIZE: ${QWEN_MODEL_SIZE:-1.7B}          # or 0.6B for less VRAM
+      QWEN_ENABLE_DESIGN: ${QWEN_ENABLE_DESIGN:-false}   # true loads the 1.7B VoiceDesign model too
+      PRELOAD_ENGINES: ${PRELOAD_ENGINES:-qwen3,kokoro,edge}  # the rest load on first use
+      MAX_ACTIVE_WORKERS: ${MAX_ACTIVE_WORKERS:-1}       # GPU worker engines kept loaded (raise on 24 GB+ GPUs)
+      WORKER_IDLE_SECONDS: ${WORKER_IDLE_SECONDS:-900}
+      MAX_BATCH_SIZE: ${MAX_BATCH_SIZE:-8}
+      BATCH_WAIT_MS: ${BATCH_WAIT_MS:-30}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
+      API_KEY: ${API_KEY:-}                              # set to require Bearer auth on /v1 and /mcp
     volumes:
-      - tts-data:/data               # HF model cache, cloned voices, generated files
-    restart: unless-stopped
+      - chorus-tts-data:/data        # model weights cache, cloned voices, generated files
+    restart: unless-stopped          # starts again on reboot / Docker restart
     deploy:
       resources:
         reservations:
@@ -32,4 +32,4 @@ services:
               capabilities: [gpu]
 
 volumes:
-  tts-data:
+  chorus-tts-data:

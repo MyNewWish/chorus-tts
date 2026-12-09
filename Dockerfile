@@ -117,3 +117,12 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=600s --retries=3 \
     CMD curl -fsS http://localhost:8000/health || exit 1
 
 ENTRYPOINT ["/srv/scripts/entrypoint.sh"]
+
+# OCI metadata. `source` links the GHCR package to the GitHub repo.
+ARG VERSION=dev
+ARG REVISION=unknown
+LABEL org.opencontainers.image.title="chorus-tts" \
+      org.opencontainers.image.description="Many TTS engines, one voice: OpenAI-compatible TTS API + HTTP MCP with voice cloning and batching" \
+      org.opencontainers.image.source="https://github.com/MyNewWish/chorus-tts" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}"

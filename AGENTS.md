@@ -25,6 +25,7 @@ Requests flow **API/MCP → `TTSService` → Engine → audio encode**.
   - CosyVoice and BreezyVoice pin `openai-whisper==20231117`, which needs `pkg_resources`. The build passes `--build-constraint setuptools<70`.
   - CosyVoice requirements are filtered to drop deepspeed, tensorrt, gradio and the web server.
   - Each extra engine is a separate `RUN` gated by `EXTRA_ENGINES`. Changing that ARG's value re-runs every engine layer; the uv cache mount keeps the re-run tolerable.
+- **Compose and publishing**: `docker-compose.yml` only *pulls and runs* `ghcr.io/mynewwish/chorus-tts:latest`. Building goes through the `docker-compose.build.yml` overlay. Releases are built and pushed locally with `scripts/publish.ps1` or `scripts/publish.sh`; the image (about 27 GB) is too big for GitHub-hosted runners. Any new runtime setting needs a `${VAR:-default}` entry in `docker-compose.yml`, so the defaults still start with no configuration.
 - **Host is Windows** (Git Bash and PowerShell), with Docker Desktop and the NVIDIA runtime. `.gitattributes` forces LF line endings. The Dockerfile also strips CR from `scripts/entrypoint.sh`.
 - **Licenses differ per engine**: F5 weights are CC-BY-NC, IndexTTS-2 uses the bilibili model license, and Piper is GPL-3.0. Record the license in the engine's `WorkerSpec`/class attributes and in the README table.
 

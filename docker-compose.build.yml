@@ -1,0 +1,10 @@
+# Overlay that builds the image from this checkout instead of pulling it:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+services:
+  chorus-tts:
+    image: chorus-tts:local
+    pull_policy: build
+    build:
+      context: .
+      args:
+        EXTRA_ENGINES: ${EXTRA_ENGINES:-chatterbox indextts cosyvoice f5 piper breezyvoice}
