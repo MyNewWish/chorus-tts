@@ -61,13 +61,9 @@ For headless deployments, `ACCEPT_LICENSES=f5,indextts2,piper` (or `all`) record
 
 ## Run
 
-Requirements: an NVIDIA GPU (about 10 GB VRAM for the defaults), the NVIDIA driver, and Docker with the NVIDIA Container Toolkit. The image is private on GHCR, so log in once with a token that has `read:packages`:
+Requirements: an NVIDIA GPU (about 10 GB VRAM for the defaults), the NVIDIA driver, and Docker with the NVIDIA Container Toolkit. The image is public on GHCR, so no login is needed.
 
-```bash
-docker login ghcr.io
-```
-
-Then start it with Compose, which pulls the published image and runs it with defaults:
+Start it with Compose, which pulls the published image and runs it with defaults:
 
 ```bash
 docker compose up -d
@@ -109,7 +105,7 @@ There are two image variants:
 * **Runners:**
   * **Lean** (`:latest`) builds on GitHub-hosted `ubuntu-latest`, after the workflow frees preinstalled tooling.
   * **Full** is about 45 GB uncompressed: one 6–8 GB Python environment per worker engine. Building it needs about 60 GB of free disk, which free hosted runners don't have. It builds only when the repository variable `FULL_RUNNER` names a runner that has the space: a self-hosted Linux runner (WSL Ubuntu next to Docker works) or a larger-runner label. Without that variable, full is skipped with a warning. You can also publish full from your machine with the scripts below.
-* **Cost:** private repos spend Actions minutes. The full build takes roughly 30–60 minutes.
+* **Cost:** none for this public repo: standard GitHub-hosted runners and GHCR storage are free for public repositories. The full build takes roughly 30–60 minutes on your own runner.
 
 ### From your machine
 
@@ -137,7 +133,7 @@ There are two image variants:
 
 3. **Check it** on any GPU host with `docker compose pull && docker compose up -d`.
 
-The `org.opencontainers.image.source` label links the GHCR package to this repo, so the package inherits the repo's (private) visibility. To make it public, change the visibility in the package settings on GitHub.
+The `org.opencontainers.image.source` label links the GHCR package to this repo. A newly created GHCR package can start out private even when the repo is public: after the first publish, open the package (repo page → *Packages* → *chorus-tts* → *Package settings*) and set *Change visibility* to **Public**, once.
 
 To build from source without publishing:
 
