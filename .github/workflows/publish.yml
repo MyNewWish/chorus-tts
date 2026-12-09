@@ -1,14 +1,14 @@
 name: Publish image
 
 # Builds and pushes ghcr.io/<owner>/chorus-tts.
-#   full -> :latest, :<version>, :sha-<sha>            (every engine)
-#   slim -> :slim, :<version>-slim, :sha-<sha>-slim     (qwen3 + kokoro + edge)
+#   lean -> :latest, :<version>, :sha-<sha>             core engines; add-ons install from /ui at runtime
+#   full -> :full, :<version>-full, :sha-<sha>-full      every add-on baked in (offline / air-gapped use)
 # Triggers: a `v*` tag push, or "Run workflow" in the Actions tab.
 # Runners:
-#   slim -> GitHub-hosted ubuntu-latest (disk is freed first).
-#   full -> the runner named by the repository variable FULL_RUNNER (a self-hosted runner or a
-#           larger-runner label). Its build needs ~60 GB free disk (~45 GB uncompressed image),
-#           which a free hosted runner does not have, so without FULL_RUNNER it is skipped.
+#   lean -> GitHub-hosted ubuntu-latest (disk is freed first).
+#   full -> the runner named by the repository variable FULL_RUNNER (self-hosted or a larger
+#           runner). It needs ~60 GB free disk (~45 GB uncompressed image), so without
+#           FULL_RUNNER it is skipped with a warning.
 
 on:
   push:
@@ -18,7 +18,7 @@ on:
       variant:
         description: Which image(s) to build
         type: choice
-        options: [both, full, slim]
+        options: [both, lean, full]
         default: both
 
 permissions:
@@ -41,11 +41,11 @@ jobs:
           FULL_RUNNER: ${{ vars.FULL_RUNNER }}
           WANT: ${{ inputs.variant || 'both' }}
         run: |
-          slim='{"variant":"slim","suffix":"-slim","latest":"false","extra":"","runner":"ubuntu-latest"}'
-          full="{\"variant\":\"full\",\"suffix\":\"\",\"latest\":\"true\",\"extra\":\"chatterbox indextts cosyvoice f5 piper breezyvoice\",\"runner\":\"${FULL_RUNNER}\"}"
+          lean='{"variant":"lean","suffix":"","alias":"latest","extra":"","runner":"ubuntu-latest"}'
+          full="{\"variant\":\"full\",\"suffix\":\"-full\",\"alias\":\"full\",\"extra\":\"chatterbox indextts cosyvoice f5 piper breezyvoice\",\"runner\":\"${FULL_RUNNER}\"}"
           items=()
-          [ "$WANT" != full ] && items+=("$slim")
-          if [ "$WANT" != slim ]; then
+          [ "$WANT" != full ] && items+=("$lean")
+          if [ "$WANT" != lean ]; then
             if [ -n "$FULL_RUNNER" ]; then
               items+=("$full")
             else
@@ -62,7 +62,6 @@ jobs:
     timeout-minutes: 360
     strategy:
       fail-fast: false
-      max-parallel: 1   # the two builds share most layers; sequential keeps disk/registry load sane
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - name: Free disk space (GitHub-hosted only)
@@ -101,8 +100,7 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha,prefix=sha-
-            type=raw,value=latest,enable=${{ matrix.latest == 'true' && (startsWith(github.ref, 'refs/tags/v') || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) }}
-            type=raw,value=slim,suffix=,enable=${{ matrix.variant == 'slim' && (startsWith(github.ref, 'refs/tags/v') || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) }}
+            type=raw,value=${{ matrix.alias }},suffix=,enable=${{ startsWith(github.ref, 'refs/tags/v') || github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
       - name: Build and push
         uses: docker/build-push-action@v6

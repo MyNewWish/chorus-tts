@@ -1,0 +1,500 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>chorus-tts</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #fff; --text: #1d2330; --muted: #667085; --line: #e4e7ec;
+    --accent: #3b5bdb; --accent-weak: #e8edff; --ok: #12805c; --ok-weak: #e3f6ee;
+    --warn: #a15c00; --warn-weak: #fff3dc; --bad: #b42318; --bad-weak: #fdecea; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0f1218; --panel: #171b23; --text: #e6e8ee; --muted: #98a2b3; --line: #2a303c;
+      --accent: #8da2ff; --accent-weak: #222a45; --ok: #4ade9b; --ok-weak: #13281f; --warn: #f5b454;
+      --warn-weak: #2c2212; --bad: #ff8a80; --bad-weak: #2d1715; }
+  }
+  * { box-sizing: border-box; }
+  .connect h4 { margin: 14px 0 4px; font-size: 14px; }
+  .connect p { margin: 4px 0; }
+  code { font-family: var(--mono); font-size: 12.5px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 1px 5px; }
+  code.url { font-size: 14px; padding: 6px 10px; }
+  .snip { position: relative; }
+  .snip pre { background: #0b0d12; color: #cfd6e4; font: 12.5px/1.5 var(--mono); padding: 12px 70px 12px 12px; border-radius: 10px; overflow-x: auto; margin: 4px 0; white-space: pre; }
+  .snip button { position: absolute; top: 8px; right: 8px; font-size: 12px; padding: 3px 9px; }
+  ul.tools { margin: 4px 0; padding-left: 20px; }
+  ul.tools li { margin: 2px 0; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+  header { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; padding: 14px 24px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
+  header h1 { font-size: 18px; margin: 0; letter-spacing: .2px; }
+  header h1 span { color: var(--muted); font-weight: 400; font-size: 13px; margin-left: 8px; }
+  .sys { display: flex; gap: 8px; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
+  .grow { flex: 1; }
+  input, select, textarea, button { font: inherit; color: inherit; }
+  input[type=text], input[type=password], select, textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
+  textarea { width: 100%; resize: vertical; }
+  button { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { color: var(--bad); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  main { max-width: 1280px; margin: 0 auto; padding: 20px 24px 60px; }
+  .banner { padding: 10px 14px; border-radius: 10px; margin-bottom: 16px; background: var(--warn-weak); color: var(--warn); }
+  .banner.bad { background: var(--bad-weak); color: var(--bad); }
+  nav.tabs { display: flex; gap: 6px; margin-bottom: 16px; }
+  nav.tabs button.active { background: var(--accent-weak); border-color: var(--accent); color: var(--accent); }
+  .grid > div { display: contents; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 14px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+  .card h3 { margin: 0; font-size: 15px; display: flex; gap: 8px; align-items: center; }
+  .card .desc { color: var(--muted); font-size: 13px; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--bg); border: 1px solid var(--line); white-space: nowrap; }
+  a { color: var(--accent); }
+  a.chip { color: var(--accent); text-decoration: none; }
+  a.chip:hover { border-color: var(--accent); }
+  .chip.ok { background: var(--ok-weak); color: var(--ok); border-color: transparent; }
+  .chip.warn { background: var(--warn-weak); color: var(--warn); border-color: transparent; }
+  .chip.bad { background: var(--bad-weak); color: var(--bad); border-color: transparent; }
+  .chip.info { background: var(--accent-weak); color: var(--accent); border-color: transparent; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .kv { display: grid; grid-template-columns: 84px 1fr; gap: 4px 10px; font-size: 13px; }
+  .kv dt { color: var(--muted); }
+  .kv dd { margin: 0; }
+  .notice { font-size: 12px; color: var(--warn); }
+  .muted { color: var(--muted); font-size: 12px; }
+  .verify { font-size: 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  audio { height: 32px; max-width: 100%; }
+  .spinner { width: 12px; height: 12px; border: 2px solid var(--accent-weak); border-top-color: var(--accent); border-radius: 50%; display: inline-block; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--text); max-width: 640px; width: calc(100% - 32px); padding: 20px; }
+  dialog::backdrop { background: rgba(0,0,0,.45); }
+  dialog h2 { margin: 0 0 8px; font-size: 17px; }
+  .lic { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 8px 0; }
+  pre.log { background: #0b0d12; color: #cfd6e4; font: 12px/1.5 var(--mono); padding: 12px; border-radius: 10px; height: 360px; overflow: auto; white-space: pre-wrap; word-break: break-all; margin: 8px 0 0; }
+  .play { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px; display: grid; gap: 12px; grid-template-columns: 1fr 1fr; }
+  .play .full { grid-column: 1 / -1; }
+  .play label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+  .play label > * { color: var(--text); font-size: 14px; }
+  @media (max-width: 720px) { .play { grid-template-columns: 1fr; } .grid { grid-template-columns: 1fr; } }
+  .err { color: var(--bad); white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>chorus-tts <span>engine manager</span></h1>
+  <div class="sys" id="sys"></div>
+  <div class="grow"></div>
+  <input type="password" id="apikey" placeholder="API key (if set)" size="22" autocomplete="off">
+</header>
+
+<main>
+  <div id="banners"></div>
+  <nav class="tabs">
+    <button data-tab="engines" class="active">Engines</button>
+    <button data-tab="playground">Playground</button>
+    <button data-tab="jobs">Jobs</button>
+    <button data-tab="connect">Connect (MCP &amp; API)</button>
+  </nav>
+
+  <section id="tab-engines"><div class="grid" id="engines"></div></section>
+
+  <section id="tab-playground" hidden>
+    <div class="play">
+      <label>Engine <select id="pg-engine"></select></label>
+      <label>Voice <select id="pg-voice"></select></label>
+      <label class="full">Text <textarea id="pg-text" rows="4">Hello! This is chorus TTS, many engines with one voice.</textarea></label>
+      <label>Language (optional) <input type="text" id="pg-lang" placeholder="en, zh, ja, Auto…"></label>
+      <label>Format <select id="pg-format"><option>mp3</option><option>wav</option><option>opus</option><option>flac</option></select></label>
+      <label class="full">Instructions / style (Qwen3, IndexTTS-2, CosyVoice 3) <input type="text" id="pg-instr" placeholder="e.g. cheerful and a little fast"></label>
+      <label>Speed <span class="row"><input type="range" id="pg-speed" min="0.5" max="2" step="0.05" value="1" style="flex:1"><span id="pg-speed-v">1.00×</span></span></label>
+      <label>Seed (optional) <input type="text" id="pg-seed" placeholder="42"></label>
+      <div class="full" id="pg-clone">
+        <label>Clone a voice: reference clip (3–10 s), leave empty to use the preset voice <input type="file" id="pg-ref" accept="audio/*"></label>
+        <label style="margin-top:8px">Exact transcript of the clip (improves cloning) <input type="text" id="pg-ref-text"></label>
+      </div>
+      <div class="full row"><button class="primary" id="pg-go">Generate</button><span id="pg-status" class="muted"></span></div>
+      <div class="full" id="pg-out"></div>
+    </div>
+  </section>
+
+  <section id="tab-jobs" hidden><div id="jobs"></div></section>
+
+  <section id="tab-connect" hidden>
+    <div class="card connect">
+      <h3>MCP server</h3>
+      <p class="desc">chorus-tts speaks MCP over <b>Streamable HTTP</b> only (no stdio). Point any MCP client at this URL:</p>
+      <div class="row"><code class="url" id="mcp-url"></code><button data-copy="#mcp-url">Copy</button>
+        <button class="primary" id="mcp-test">Test connection</button></div>
+      <div id="mcp-test-out" class="muted"></div>
+      <div id="mcp-warn"></div>
+      <p class="muted">The URL comes from how this browser reaches the server. If clients run on another machine,
+        use this host's LAN name or IP instead of <code>localhost</code>, and set <code>PUBLIC_BASE_URL</code> to the
+        same address so the audio links MCP returns are reachable. <span id="mcp-auth-note"></span></p>
+
+      <h4>Claude Code</h4>
+      <div class="snip"><pre id="s-claude-code"></pre><button data-copy="#s-claude-code">Copy</button></div>
+
+      <h4>Claude Desktop</h4>
+      <p class="muted">Claude Desktop's config file launches local (stdio) servers, so bridge to the HTTP endpoint with
+        <a href="https://www.npmjs.com/package/mcp-remote" target="_blank" rel="noopener">mcp-remote</a> (needs Node.js).
+        Add this to <code>claude_desktop_config.json</code> (Settings → Developer → Edit Config), then restart Claude Desktop:</p>
+      <div class="snip"><pre id="s-claude-desktop"></pre><button data-copy="#s-claude-desktop">Copy</button></div>
+
+      <h4>Cursor</h4>
+      <p class="muted"><code>~/.cursor/mcp.json</code> or <code>.cursor/mcp.json</code> in a project:</p>
+      <div class="snip"><pre id="s-cursor"></pre><button data-copy="#s-cursor">Copy</button></div>
+
+      <h4>VS Code (GitHub Copilot)</h4>
+      <p class="muted"><code>.vscode/mcp.json</code>:</p>
+      <div class="snip"><pre id="s-vscode"></pre><button data-copy="#s-vscode">Copy</button></div>
+
+      <h4>Any other client / raw HTTP</h4>
+      <p class="muted">JSON-RPC over <code>POST</code>. The server is stateless and answers with JSON, so a session handshake is optional:</p>
+      <div class="snip"><pre id="s-curl"></pre><button data-copy="#s-curl">Copy</button></div>
+
+      <h4>Tools</h4>
+      <ul class="tools">
+        <li><code>text_to_speech</code>: speak text with any engine and voice; style instructions and speed</li>
+        <li><code>clone_voice_speech</code>: speak with a voice cloned from a reference clip (URL or base64)</li>
+        <li><code>design_voice_speech</code>: describe a voice in words (Qwen3 VoiceDesign, when enabled)</li>
+        <li><code>batch_text_to_speech</code>: many items in one call</li>
+        <li><code>list_models</code>, <code>list_voices</code>: discover engines, languages and voices</li>
+        <li><code>register_voice</code>, <code>delete_voice</code>: manage saved cloned voices</li>
+      </ul>
+      <p class="muted">Results contain a download URL under <code>/files/…</code> and, unless <code>include_audio=false</code>, the audio itself.</p>
+    </div>
+
+    <div class="card connect" style="margin-top:14px">
+      <h3>OpenAI-compatible API</h3>
+      <p class="desc">Use any OpenAI SDK with this base URL. <code>model</code> picks the engine (<code>qwen3-tts</code>, <code>kokoro</code>, <code>edge-tts</code>, <code>chatterbox</code>…); <code>tts-1</code> uses the default engine. Full reference: <a href="/docs" target="_blank">/docs</a>.</p>
+      <div class="snip"><pre id="s-openai"></pre><button data-copy="#s-openai">Copy</button></div>
+    </div>
+  </section>
+</main>
+
+<dialog id="consent">
+  <h2 id="c-title">License</h2>
+  <div id="c-body"></div>
+  <label class="row" style="margin:12px 0"><input type="checkbox" id="c-check"> I have read and accept these license terms for this deployment.</label>
+  <div class="row" style="justify-content:flex-end"><button id="c-cancel">Cancel</button><button class="primary" id="c-ok" disabled>Accept</button></div>
+</dialog>
+
+<dialog id="logdlg" style="max-width:900px">
+  <div class="row"><h2 id="l-title" style="flex:1">Job</h2><span id="l-status"></span><button id="l-close">Close</button></div>
+  <pre class="log" id="l-log"></pre>
+</dialog>
+
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+const gb = (b) => b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : b >= 1e6 ? (b / 1e6).toFixed(0) + " MB" : b > 0 ? (b / 1e3).toFixed(0) + " KB" : "0";
+const keyInput = $("#apikey");
+keyInput.value = localStorage.getItem("chorus-key") || "";
+keyInput.addEventListener("change", () => { localStorage.setItem("chorus-key", keyInput.value.trim()); refresh(); });
+
+async function api(path, opts = {}) {
+  const headers = { ...(opts.headers || {}) };
+  const k = keyInput.value.trim();
+  if (k) headers["Authorization"] = "Bearer " + k;
+  if (opts.json !== undefined) { headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(opts.json); }
+  const r = await fetch(path, { ...opts, headers });
+  if (!r.ok) {
+    let msg = r.status + " " + r.statusText;
+    try { const j = await r.json(); msg = (j.detail && (j.detail.error?.message || j.detail)) || j.error?.message || JSON.stringify(j); } catch {}
+    if (r.status === 401) msg = "Unauthorized: enter the server's API key at the top right.";
+    throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+  }
+  return r;
+}
+
+// ------------------------------------------------------------------ tabs
+document.querySelectorAll("nav.tabs button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav.tabs button").forEach(x => x.classList.toggle("active", x === b));
+  ["engines", "playground", "jobs", "connect"].forEach(t => $("#tab-" + t).hidden = t !== b.dataset.tab);
+  if (b.dataset.tab === "jobs") loadJobs();
+  if (b.dataset.tab === "connect") renderConnect();
+});
+
+// ------------------------------------------------------------------ engines
+let engines = [];
+let pollTimer = null;
+
+async function refresh() {
+  try {
+    const [sys, list] = await Promise.all([api("/admin/system").then(r => r.json()), api("/admin/engines").then(r => r.json())]);
+    engines = list.data;
+    renderSys(sys);
+    renderEngines();
+    fillEngineSelect();
+    const busy = engines.some(e => e.job);
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(refresh, busy ? 2500 : 15000);
+  } catch (e) {
+    $("#banners").innerHTML = `<div class="banner bad">${esc(e.message)}</div>`;
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(refresh, 15000);
+  }
+}
+
+let sysInfo = null;
+function renderSys(s) {
+  sysInfo = s;
+  const parts = [];
+  if (s.gpu) parts.push(`<span class="chip">GPU ${esc(s.gpu.name)} · ${gb(s.gpu.free)} free / ${gb(s.gpu.total)}</span>`);
+  parts.push(`<span class="chip">Data disk ${gb(s.data_disk.free)} free</span>`);
+  parts.push(`<span class="chip">Default engine ${esc(s.default_engine)}</span>`);
+  $("#sys").innerHTML = parts.join("");
+  const b = [];
+  if (!s.api_key_set) b.push(`<div class="banner">No <b>API_KEY</b> is set: anyone who can reach this server can install engines and download models. Set <code>API_KEY</code> for shared deployments.</div>`);
+  if (!s.admin_enabled) b.push(`<div class="banner">Admin actions are disabled (ADMIN_ENABLED=false). This page is read-only.</div>`);
+  $("#banners").innerHTML = b.join("");
+}
+
+function stateChip(label, state, size) {
+  const cls = { complete: "ok", installed: "ok", present: "info", partial: "warn", missing: "bad", none: "", notinstalled: "bad" }[state] ?? "";
+  const text = { complete: "downloaded", present: "partly cached", partial: "partial", missing: "missing", none: "none needed", installed: "installed", notinstalled: "not installed" }[state] ?? state;
+  return `<span class="chip ${cls}">${label}: ${text}${size ? " · " + gb(size) : ""}</span>`;
+}
+
+// Replace only the cards whose markup changed, so polling never restarts an <audio> player
+// or swallows a click on a card that did not change.
+function renderEngines() {
+  const grid = $("#engines");
+  const html = engines.map(cardHtml);
+  if (grid.children.length !== html.length) {
+    grid.innerHTML = html.map((h, i) => `<div data-card="${engines[i].name}">${h}</div>`).join("");
+    [...grid.children].forEach((el, i) => el.dataset.html = html[i]);
+    return;
+  }
+  [...grid.children].forEach((el, i) => {
+    if (el.dataset.html !== html[i]) { el.innerHTML = html[i]; el.dataset.html = html[i]; }
+  });
+}
+
+function cardHtml(e) {
+    const env = e.env;
+    const envChip = e.kind === "builtin" ? `<span class="chip ok">built in</span>`
+      : env.installed ? stateChip("Env", "installed", env.bytes) + (env.source === "image" ? `<span class="chip">from image</span>` : "")
+      : stateChip("Env", "notinstalled");
+    const wChip = stateChip("Weights", e.weights.state, e.weights.bytes);
+    const loaded = e.loaded ? `<span class="chip ok">loaded</span>` : `<span class="chip">not loaded</span>`;
+    const lic = e.licenses.map(l => `<a class="chip ${l.consent ? (e.consent_given ? "ok" : "warn") : ""}" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.name)}</a>`).join("");
+    const job = e.job;
+    const busy = !!job;
+    const installed = e.kind === "builtin" || env.installed;
+    const needConsent = e.consent_required && !e.consent_given;
+    const v = e.last_verify;
+    const btn = (id, label, cond, cls = "") => `<button class="${cls}" data-act="${id}" data-e="${e.name}" ${cond ? "" : "disabled"}>${label}</button>`;
+    return `<div class="card">
+      <h3>${esc(e.title)} <span class="chip">${e.kind === "builtin" ? "core" : "add-on"}</span>${e.enabled ? "" : `<span class="chip warn">disabled in ENGINES</span>`}</h3>
+      <div class="desc">${esc(e.description || "")}</div>
+      <div class="chips">${envChip}${wChip}${loaded}${e.voice_clone ? `<span class="chip info">voice clone</span>` : ""}</div>
+      <dl class="kv"><dt>Languages</dt><dd>${esc((e.languages || []).join(", ") || "per voice")}</dd>
+        <dt>License</dt><dd class="chips">${lic}${needConsent ? `<span class="chip warn">acceptance required</span>` : ""}</dd></dl>
+      ${e.notice ? `<div class="notice">${esc(e.notice)}</div>` : ""}
+      ${e.weights.note ? `<div class="muted">${esc(e.weights.note)}</div>` : ""}
+      ${busy ? `<div class="row"><span class="spinner"></span><span>${esc(job.action)} running…</span><button data-act="log" data-job="${job.id}">View log</button></div>` : ""}
+      ${v ? `<div class="verify"><span class="chip ok">verified</span><span class="muted">load ${v.load_seconds}s · ${v.audio_seconds}s audio in ${v.synth_seconds}s (RTF ${v.rtf})</span><audio controls src="${esc(v.url)}"></audio></div>` : ""}
+      <div class="row">
+        ${e.kind === "worker" ? btn("install", env.installed ? "Reinstall" : "Install", !busy && env.source !== "image", env.installed ? "" : "primary") : ""}
+        ${needConsent ? btn("consent", "Review license…", !busy, "primary") : ""}
+        ${e.weights.state !== "none" ? btn("weights", e.weights.state === "complete" ? "Re-check weights" : "Download weights", !busy && !needConsent && e.weights.state !== "none") : ""}
+        ${btn("verify", "Verify", !busy && installed && !needConsent && e.enabled, installed && !needConsent && e.weights.state !== "missing" && !v ? "primary" : "")}
+        ${e.kind === "worker" && e.loaded ? btn("unload", "Unload", !busy) : ""}
+        ${e.kind === "worker" && env.removable ? btn("rmenv", "Remove env", !busy, "danger") : ""}
+        ${e.weights.bytes > 0 ? btn("rmweights", "Delete weights", !busy, "danger") : ""}
+      </div>
+    </div>`;
+}
+
+$("#engines").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("button[data-act]");
+  if (!b) return;
+  const name = b.dataset.e, act = b.dataset.act;
+  const e = engines.find(x => x.name === name);
+  try {
+    if (act === "log") return openLog(b.dataset.job);
+    if (act === "consent") return openConsent(e);
+    if (act === "rmenv" && !confirm(`Remove the ${e.title} environment (${gb(e.env.bytes)})? You can reinstall it later.`)) return;
+    if (act === "rmweights" && !confirm(`Delete ${gb(e.weights.bytes)} of ${e.title} weights? They will be downloaded again when needed.`)) return;
+    const route = { install: ["POST", "install"], weights: ["POST", "weights"], verify: ["POST", "verify"],
+      unload: ["POST", "unload"], rmenv: ["DELETE", "env"], rmweights: ["DELETE", "weights"] }[act];
+    b.disabled = true;
+    const r = await api(`/admin/engines/${name}/${route[1]}`, { method: route[0] }).then(r => r.json());
+    if (r.id) openLog(r.id);
+  } catch (err) { alert(err.message); }
+  refresh();
+});
+
+// ------------------------------------------------------------------ consent dialog
+let consentEngine = null;
+function openConsent(e) {
+  consentEngine = e;
+  $("#c-title").textContent = `${e.title}: license terms`;
+  $("#c-body").innerHTML = e.licenses.filter(l => l.consent).map(l =>
+    `<div class="lic"><b>${esc(l.name)}</b><div class="muted" style="margin:4px 0">${esc(l.summary)}</div><a href="${esc(l.url)}" target="_blank" rel="noopener">Read the full terms ↗</a></div>`).join("") +
+    (e.notice ? `<p class="notice">${esc(e.notice)}</p>` : "");
+  $("#c-check").checked = false; $("#c-ok").disabled = true;
+  $("#consent").showModal();
+}
+$("#c-check").onchange = () => $("#c-ok").disabled = !$("#c-check").checked;
+$("#c-cancel").onclick = () => $("#consent").close();
+$("#c-ok").onclick = async () => {
+  try { await api(`/admin/engines/${consentEngine.name}/consent`, { method: "POST", json: { accept: true } }); }
+  catch (err) { alert(err.message); }
+  $("#consent").close(); refresh();
+};
+
+// ------------------------------------------------------------------ job log
+let logTimer = null;
+async function openLog(id) {
+  $("#logdlg").showModal();
+  const tick = async () => {
+    try {
+      const j = await api(`/admin/jobs/${id}?tail=1000`).then(r => r.json());
+      $("#l-title").textContent = `${j.engine}: ${j.action}`;
+      $("#l-status").innerHTML = j.status === "running" ? `<span class="spinner"></span>` :
+        `<span class="chip ${j.status === "succeeded" ? "ok" : "bad"}">${esc(j.status)}</span>`;
+      const pre = $("#l-log"); const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
+      pre.textContent = j.log.join("\n") + (j.error ? `\n\n${j.error}` : "");
+      if (atBottom) pre.scrollTop = pre.scrollHeight;
+      if (j.status === "running" && $("#logdlg").open) logTimer = setTimeout(tick, 1500); else refresh();
+    } catch (err) { $("#l-log").textContent = err.message; }
+  };
+  clearTimeout(logTimer); tick();
+}
+$("#l-close").onclick = () => { clearTimeout(logTimer); $("#logdlg").close(); };
+
+async function loadJobs() {
+  try {
+    const j = await api("/admin/jobs").then(r => r.json());
+    $("#jobs").innerHTML = j.data.length ? `<div class="card">${j.data.map(x => `<div class="row" style="justify-content:space-between;border-bottom:1px solid var(--line);padding:6px 0">
+      <span><b>${esc(x.engine)}</b> · ${esc(x.action)} · <span class="muted">${new Date(x.started * 1000).toLocaleString()}</span></span>
+      <span class="row"><span class="chip ${x.status === "succeeded" ? "ok" : x.status === "failed" ? "bad" : "info"}">${esc(x.status)}</span><button data-job="${x.id}">Log</button></span></div>`).join("")}</div>`
+      : `<p class="muted">No jobs yet.</p>`;
+    $("#jobs").querySelectorAll("button[data-job]").forEach(b => b.onclick = () => openLog(b.dataset.job));
+  } catch (err) { $("#jobs").innerHTML = `<p class="err">${esc(err.message)}</p>`; }
+}
+
+// ------------------------------------------------------------------ playground
+const MODEL_IDS = { qwen3: "qwen3-tts", kokoro: "kokoro", edge: "edge-tts", chatterbox: "chatterbox", indextts2: "indextts2",
+  cosyvoice3: "cosyvoice3", f5: "f5-tts", piper: "piper", breezyvoice: "breezyvoice" };
+function fillEngineSelect() {
+  const sel = $("#pg-engine"); const cur = sel.value;
+  const usable = engines.filter(e => e.enabled && (e.kind === "builtin" || e.env.installed) && e.consent_given);
+  sel.innerHTML = usable.map(e => `<option value="${e.name}">${esc(e.title)}</option>`).join("");
+  if (usable.some(e => e.name === cur)) sel.value = cur;
+  if (sel.value !== sel.dataset.loaded) loadVoices();
+}
+async function loadVoices() {
+  const sel = $("#pg-engine"); const name = sel.value; sel.dataset.loaded = name;
+  const e = engines.find(x => x.name === name);
+  $("#pg-clone").hidden = !(e && e.voice_clone);
+  const vs = $("#pg-voice"); vs.innerHTML = `<option value="">(default)</option>`;
+  if (!name) return;
+  try {
+    const r = await api(`/v1/audio/voices?engine=${encodeURIComponent(name)}`).then(r => r.json());
+    const clones = await api(`/v1/audio/voices?engine=clone`).then(r => r.json()).catch(() => ({ data: [] }));
+    const opts = r.data.filter(v => !v.cloned).slice(0, 600).map(v => `<option value="${esc(v.id)}">${esc(v.id)}${v.language ? " · " + esc(v.language) : ""}</option>`);
+    if (e && e.voice_clone && clones.data.length) opts.push(`<optgroup label="Saved cloned voices">${clones.data.map(v => `<option value="${esc(v.id)}">${esc(v.id)}</option>`).join("")}</optgroup>`);
+    vs.innerHTML += opts.join("");
+  } catch {}
+}
+$("#pg-engine").onchange = loadVoices;
+$("#pg-speed").oninput = () => $("#pg-speed-v").textContent = Number($("#pg-speed").value).toFixed(2) + "×";
+const fileB64 = (f) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f); });
+
+$("#pg-go").onclick = async () => {
+  const name = $("#pg-engine").value;
+  if (!name) return alert("Install an engine first (Engines tab).");
+  const body = { model: MODEL_IDS[name], input: $("#pg-text").value, response_format: $("#pg-format").value,
+    speed: Number($("#pg-speed").value) };
+  if ($("#pg-voice").value) body.voice = $("#pg-voice").value;
+  if ($("#pg-lang").value.trim()) body.language = $("#pg-lang").value.trim();
+  if ($("#pg-instr").value.trim()) body.instructions = $("#pg-instr").value.trim();
+  if ($("#pg-seed").value.trim()) body.options = { seed: Number($("#pg-seed").value) };
+  const f = $("#pg-ref").files[0];
+  if (f && !$("#pg-clone").hidden) {
+    body.reference_audio = await fileB64(f);
+    if ($("#pg-ref-text").value.trim()) body.reference_text = $("#pg-ref-text").value.trim();
+    delete body.voice;
+  }
+  $("#pg-go").disabled = true; $("#pg-status").innerHTML = `<span class="spinner"></span> generating… (the first call to an add-on engine loads it, which can take a while)`;
+  $("#pg-out").innerHTML = "";
+  const t0 = performance.now();
+  try {
+    const r = await api("/v1/audio/speech", { method: "POST", json: body });
+    const blob = await r.blob(); const url = URL.createObjectURL(blob);
+    const secs = ((performance.now() - t0) / 1000).toFixed(1);
+    $("#pg-status").textContent = `${r.headers.get("x-tts-engine")} · ${r.headers.get("x-audio-duration")}s of audio in ${secs}s`;
+    $("#pg-out").innerHTML = `<div class="row"><audio controls autoplay src="${url}"></audio><a href="${url}" download="chorus-${name}.${body.response_format}">Download</a></div>`;
+  } catch (err) { $("#pg-status").textContent = ""; $("#pg-out").innerHTML = `<div class="err">${esc(err.message)}</div>`; }
+  $("#pg-go").disabled = false; refresh();
+};
+
+// ------------------------------------------------------------------ connect (MCP & API guide)
+function renderConnect() {
+  const base = location.origin;
+  const url = base + "/mcp";
+  const keyed = !!(sysInfo && sysInfo.api_key_set);
+  const key = keyInput.value.trim() || "<API_KEY>";
+  const auth = keyed ? `Bearer ${key}` : null;
+  $("#mcp-url").textContent = url;
+  $("#mcp-auth-note").textContent = keyed
+    ? "This server requires an API key: every client below sends it as an Authorization header (filled in from the key field at the top)."
+    : "No API_KEY is set, so no header is needed. If you set one later, add an Authorization: Bearer header.";
+  const warn = [];
+  const pub = sysInfo && sysInfo.public_base_url;
+  if (!pub) warn.push("PUBLIC_BASE_URL is not set, so MCP results carry relative /files/… links. Set it to " + base + " (or the address clients use).");
+  else if (pub !== base) warn.push(`PUBLIC_BASE_URL is ${pub}, but this page is served from ${base}. MCP audio links use ${pub}; make sure clients can reach it.`);
+  $("#mcp-warn").innerHTML = warn.map(w => `<div class="banner" style="margin:8px 0">${esc(w)}</div>`).join("");
+
+  $("#s-claude-code").textContent = `claude mcp add --transport http chorus-tts ${url}` + (auth ? ` \\\n  --header "Authorization: ${auth}"` : "");
+  const desktopArgs = ["-y", "mcp-remote", url, ...(auth ? ["--header", `Authorization:${auth}`] : [])];
+  $("#s-claude-desktop").textContent = JSON.stringify({ mcpServers: { "chorus-tts": { command: "npx", args: desktopArgs } } }, null, 2);
+  const headers = auth ? { headers: { Authorization: auth } } : {};
+  $("#s-cursor").textContent = JSON.stringify({ mcpServers: { "chorus-tts": { url, ...headers } } }, null, 2);
+  $("#s-vscode").textContent = JSON.stringify({ servers: { "chorus-tts": { type: "http", url, ...headers } } }, null, 2);
+  $("#s-curl").textContent = `curl -s ${url} \\
+  -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \\` +
+    (auth ? `\n  -H "Authorization: ${auth}" \\` : "") + `
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"text_to_speech","arguments":{"text":"Hello from MCP","include_audio":false}}}'`;
+  $("#s-openai").textContent = `from openai import OpenAI
+
+client = OpenAI(base_url="${base}/v1", api_key="${keyed ? key : "unused"}")
+with client.audio.speech.with_streaming_response.create(
+    model="qwen3-tts", voice="Ryan", input="Hello from chorus-tts!",
+) as r:
+    r.stream_to_file("hello.mp3")`;
+}
+
+$("#tab-connect").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("button[data-copy]");
+  if (!b) return;
+  const text = $(b.dataset.copy).textContent;
+  try { await navigator.clipboard.writeText(text); }
+  catch {  // clipboard API needs a secure context; fall back to a hidden textarea
+    const t = document.createElement("textarea"); t.value = text; document.body.appendChild(t); t.select();
+    document.execCommand("copy"); t.remove();
+  }
+  const old = b.textContent; b.textContent = "Copied"; setTimeout(() => b.textContent = old, 1200);
+});
+
+$("#mcp-test").onclick = async () => {
+  const out = $("#mcp-test-out");
+  out.innerHTML = `<span class="spinner"></span> calling tools/list…`;
+  try {
+    const r = await api("/mcp", { method: "POST", headers: { Accept: "application/json, text/event-stream" },
+      json: { jsonrpc: "2.0", id: 1, method: "tools/list" } }).then(r => r.json());
+    if (r.error) throw new Error(r.error.message);
+    const names = r.result.tools.map(t => t.name);
+    out.innerHTML = `<span class="chip ok">connected</span> ${names.length} tools: ${names.map(n => `<code>${esc(n)}</code>`).join(" ")}`;
+  } catch (err) { out.innerHTML = `<span class="chip bad">failed</span> ${esc(err.message)}`; }
+};
+
+refresh();
+</script>
+</body>
+</html>

@@ -3,10 +3,10 @@
   Build the chorus-tts image and push it to a container registry.
 
 .EXAMPLE
-  ./scripts/publish.ps1                                # build + push ghcr.io/mynewwish/chorus-tts:<git-sha> and :latest
+  ./scripts/publish.ps1                                # lean image: push :<git-sha> and :latest
   ./scripts/publish.ps1 -Version 1.0.0                 # also tags :1.0.0
   ./scripts/publish.ps1 -NoPush                        # build and tag only
-  ./scripts/publish.ps1 -ExtraEngines "chatterbox piper"   # smaller image
+  ./scripts/publish.ps1 -Full                          # bake every add-on in, tags get a -full suffix
   ./scripts/publish.ps1 -Image docker.io/<user>/chorus-tts # Docker Hub instead of GHCR
 
   Log in first (GHCR):
@@ -16,7 +16,8 @@
 param(
   [string]$Image = "ghcr.io/mynewwish/chorus-tts",
   [string]$Version = "",
-  [string]$ExtraEngines = "chatterbox indextts cosyvoice f5 piper breezyvoice",
+  [string]$ExtraEngines = "",          # empty = lean image (add-ons install from /ui); see -Full
+  [switch]$Full,                       # bake every add-on in; tags :full, :<ver>-full, :<sha>-full
   [switch]$NoLatest,
   [switch]$NoPush
 )
@@ -25,9 +26,11 @@ Set-Location (Split-Path $PSScriptRoot -Parent)
 
 $sha = (git rev-parse --short HEAD).Trim()
 if (git status --porcelain --untracked-files=no) { $sha = "$sha-dirty"; Write-Warning "Working tree has uncommitted changes" }
-$tags = @($sha)
-if ($Version) { $tags += $Version }
-if (-not $NoLatest) { $tags += "latest" }
+$suffix = ""; $alias = "latest"
+if ($Full) { $suffix = "-full"; $alias = "full"; if (-not $ExtraEngines) { $ExtraEngines = "chatterbox indextts cosyvoice f5 piper breezyvoice" } }
+$tags = @("$sha$suffix")
+if ($Version) { $tags += "$Version$suffix" }
+if (-not $NoLatest) { $tags += $alias }
 $tagArgs = $tags | ForEach-Object { "-t"; "${Image}:$_" }
 
 Write-Host "Building $Image with tags: $($tags -join ', ')" -ForegroundColor Cyan

@@ -12,6 +12,8 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from .admin import router as admin_router
+from .admin import ui_router
 from .api import router
 from .config import settings
 from .mcp_server import build_http_app, mcp
@@ -42,7 +44,7 @@ app = FastAPI(title="chorus-tts", version="1.0.0", lifespan=lifespan,
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
                    expose_headers=["X-TTS-Engine", "X-Audio-Duration", "Mcp-Session-Id"])
 
-OPEN_PATHS = {"/health", "/docs", "/openapi.json", "/redoc"}
+OPEN_PATHS = {"/", "/ui", "/health", "/docs", "/openapi.json", "/redoc"}  # /ui asks for the key itself
 
 
 @app.middleware("http")
@@ -57,6 +59,8 @@ async def auth(request: Request, call_next):
 
 
 app.include_router(router)
+app.include_router(admin_router)
+app.include_router(ui_router)
 app.mount("/", mcp_app)  # must be last: FastAPI routes above take precedence
 
 

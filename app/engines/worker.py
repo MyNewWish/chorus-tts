@@ -35,7 +35,7 @@ class WorkerSpec:
     script: str
     gpu: bool
     clone: bool
-    cwd: str | None = None
+    cwd: str | None = None              # source checkout name under /data/src or /opt/src
     chunk_chars: int | None = None   # split long text before sending (engine has no own splitter)
     openai_voices: dict | None = None
     description: str = ""
@@ -52,11 +52,11 @@ SPECS: dict[str, WorkerSpec] = {
         languages=("ar", "da", "de", "el", "en", "es", "fi", "fr", "he", "hi", "it", "ja", "ko", "ms", "nl", "no",
                    "pl", "pt", "ru", "sv", "sw", "tr", "zh"), license="MIT"),
     "indextts2": WorkerSpec(
-        "indextts2", "indextts", "indextts_worker.py", gpu=True, clone=True, cwd="/opt/src/index-tts",
+        "indextts2", "indextts", "indextts_worker.py", gpu=True, clone=True, cwd="index-tts",
         description="IndexTTS-2 (zh/en), zero-shot clone with emotion control",
         languages=("zh", "en"), license="bilibili Model Use License", instructions=True),
     "cosyvoice3": WorkerSpec(
-        "cosyvoice3", "cosyvoice", "cosyvoice_worker.py", gpu=True, clone=True, cwd="/opt/src/CosyVoice",
+        "cosyvoice3", "cosyvoice", "cosyvoice_worker.py", gpu=True, clone=True, cwd="CosyVoice",
         description="Fun-CosyVoice3-0.5B, multilingual + Chinese dialects (Cantonese, Sichuanese, ...), "
                     "zero-shot / cross-lingual clone, instructions",
         languages=("zh", "en", "ja", "ko", "de", "es", "fr", "it", "ru", "yue"), license="Apache-2.0",
@@ -66,7 +66,7 @@ SPECS: dict[str, WorkerSpec] = {
         description="F5-TTS v1 Base (en/zh), flow-matching zero-shot clone (CC-BY-NC weights)",
         languages=("en", "zh"), license="code MIT, weights CC-BY-NC-4.0"),
     "breezyvoice": WorkerSpec(
-        "breezyvoice", "breezyvoice", "breezyvoice_worker.py", gpu=True, clone=True, cwd="/opt/src/BreezyVoice",
+        "breezyvoice", "breezyvoice", "breezyvoice_worker.py", gpu=True, clone=True, cwd="BreezyVoice",
         description="BreezyVoice (MediaTek Research Breeze TTS), Taiwanese Mandarin zero-shot clone, "
                     "bopomofo overrides like 好[:ㄏㄠ3]",
         languages=("zh-TW", "en"), license="Apache-2.0"),
@@ -77,12 +77,37 @@ SPECS: dict[str, WorkerSpec] = {
 }
 
 
+REPO_ENV_VARS = {"index-tts": "INDEXTTS_REPO", "CosyVoice": "COSYVOICE_REPO", "BreezyVoice": "BREEZYVOICE_REPO"}
+
+
 def env_python(spec: WorkerSpec) -> Path:
+    """Python of the installed env (runtime install on the volume first, then baked image)."""
+    from ..manager import env_dir
+
+    d = env_dir(spec.env)
+    if d is not None:
+        return d / "bin" / "python"
     return Path(settings.envs_dir) / spec.env / "bin" / "python"
 
 
-def available(name: str) -> bool:
-    return name in SPECS and env_python(SPECS[name]).exists()
+def installed(name: str) -> bool:
+    from ..manager import env_dir
+
+    return name in SPECS and env_dir(SPECS[name].env) is not None
+
+
+def worker_env(spec: WorkerSpec) -> dict:
+    """Process env + cwd for running a worker script."""
+    from ..manager import src_dir
+
+    env = {**os.environ, "PYTHONPATH": str(settings.workers_dir), "WORKER_DATA_DIR": str(settings.data_dir),
+           "VIRTUAL_ENV": ""}
+    cwd = str(settings.workers_dir)
+    if spec.cwd:
+        src = src_dir(spec.cwd)
+        cwd = str(src)
+        env[REPO_ENV_VARS.get(spec.cwd, "WORKER_REPO")] = str(src)
+    return {"env": env, "cwd": cwd}
 
 
 class WorkerManager:
@@ -156,6 +181,13 @@ class WorkerProcessEngine(Engine):
         self._client = httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=None)
         manager.register(self)
 
+    def reset_cache(self) -> None:
+        self._voices = None
+
+    @property
+    def installed(self) -> bool:
+        return installed(self.name)
+
     @property
     def running(self) -> bool:
         return self.proc is not None and self.proc.returncode is None
@@ -163,12 +195,14 @@ class WorkerProcessEngine(Engine):
     async def start(self) -> None:
         py = env_python(self.spec)
         script = Path(settings.workers_dir) / self.spec.script
-        env = {**os.environ, "PYTHONPATH": str(Path(settings.workers_dir)),
-               "WORKER_DATA_DIR": str(settings.data_dir)}
+        if not installed(self.name):
+            raise ValueError(f"engine '{self.name}' is not installed. Install it from /ui "
+                             f"or POST /admin/engines/{self.name}/install")
+        wenv = worker_env(self.spec)
         log.info("starting worker %s (%s) on port %d", self.name, py, self.port)
         self.proc = await asyncio.create_subprocess_exec(
             str(py), str(script), "--port", str(self.port),
-            cwd=self.spec.cwd or str(settings.workers_dir), env=env)
+            cwd=wenv["cwd"], env=wenv["env"])
         deadline = time.time() + settings.worker_start_timeout
         while time.time() < deadline:
             if self.proc.returncode is not None:
@@ -289,11 +323,11 @@ class WorkerProcessEngine(Engine):
     async def list_voices(self) -> list[VoiceInfo]:
         """Voice lists come from `<worker> --list-voices`, which does not load any model."""
         if self._voices is None:
+            if not self.installed:
+                return []
             proc = await asyncio.create_subprocess_exec(
                 str(env_python(self.spec)), str(Path(settings.workers_dir) / self.spec.script), "--list-voices",
-                cwd=self.spec.cwd or str(settings.workers_dir),
-                env={**os.environ, "PYTHONPATH": str(settings.workers_dir),
-                     "WORKER_DATA_DIR": str(settings.data_dir)},
+                **worker_env(self.spec),
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
             out, _ = await proc.communicate()
             try:

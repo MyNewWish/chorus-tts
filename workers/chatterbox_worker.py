@@ -29,10 +29,12 @@ class Chatterbox(WorkerEngine):
             self.model = ChatterboxTurboTTS.from_pretrained(device="cuda")
         else:
             from chatterbox.mtl_tts import ChatterboxMultilingualTTS
-            try:
-                self.model = ChatterboxMultilingualTTS.from_pretrained(device="cuda", t3_model="v3")
-            except TypeError:
-                self.model = ChatterboxMultilingualTTS.from_pretrained(device="cuda")
+            import inspect
+
+            kwargs = {"device": "cuda"}
+            if "t3_model" in inspect.signature(ChatterboxMultilingualTTS.from_pretrained).parameters:
+                kwargs["t3_model"] = "v3"  # newer releases ship a v3 multilingual checkpoint
+            self.model = ChatterboxMultilingualTTS.from_pretrained(**kwargs)
 
     def synth(self, item: dict):
         import torch

@@ -72,20 +72,25 @@ class TTSService:
         for i, name in enumerate(wk.SPECS):
             if name not in settings.engines:
                 continue
-            if not wk.available(name):
-                log.info("engine %s not built into this image (no env at %s); skipping",
-                         name, wk.env_python(wk.SPECS[name]))
-                continue
+            # Registered even when not installed yet: it can be installed from /ui at runtime.
             self.engines[name] = wk.WorkerProcessEngine(name, settings.worker_base_port + i)
+            if not wk.installed(name):
+                log.info("engine %s is not installed (install it from /ui)", name)
         if not self.engines:
             raise RuntimeError("No engines enabled; set ENGINES")
         if settings.default_engine not in self.engines:
             settings.default_engine = next(iter(self.engines))
+        from .manager import consent_given
+
         for name, eng in self.engines.items():
-            if name in settings.preload_engines:
-                t0 = time.time()
-                await eng.load()
-                log.info("engine %s ready in %.1fs", name, time.time() - t0)
+            if name not in settings.preload_engines:
+                continue
+            if getattr(eng, "installed", True) is False or not consent_given(name):
+                log.warning("not preloading %s: not installed or license not accepted", name)
+                continue
+            t0 = time.time()
+            await eng.load()
+            log.info("engine %s ready in %.1fs", name, time.time() - t0)
 
     async def shutdown(self) -> None:
         from .engines.worker import manager
@@ -129,7 +134,15 @@ class TTSService:
         if len(text) > settings.max_input_chars:
             raise UserError(f"input longer than {settings.max_input_chars} characters")
         engine = self.route(req)
-        self._engine(engine)
+        eng = self._engine(engine)
+        if getattr(eng, "installed", True) is False:
+            raise UserError(f"engine '{engine}' is not installed. Install it from /ui "
+                            f"or POST /admin/engines/{engine}/install")
+        from .manager import consent_given
+
+        if not consent_given(engine):
+            raise UserError(f"engine '{engine}' requires accepting its license first: open /ui, or "
+                            f"POST /admin/engines/{engine}/consent, or set ACCEPT_LICENSES={engine}")
         sreq = SynthRequest(text=text, voice=req.voice, language=req.language,
                             instructions=req.instructions, speed=req.speed,
                             voice_design=req.voice_design, options=req.options)
@@ -211,7 +224,8 @@ class TTSService:
             "description": eng.description, "license": eng.license,
             "languages": langs, "voice_clone": eng.supports_clone,
             "instructions": eng.supports_instructions, "gpu": eng.uses_gpu,
-            "loaded": getattr(eng, "running", True), "default_voice": eng.default_voice(),
+            "loaded": getattr(eng, "running", getattr(eng, "_loaded", True)),
+            "installed": getattr(eng, "installed", True), "default_voice": eng.default_voice(),
             "default": engine == settings.default_engine,
         }
 

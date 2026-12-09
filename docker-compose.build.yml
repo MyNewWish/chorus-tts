@@ -7,4 +7,4 @@ services:
     build:
       context: .
       args:
-        EXTRA_ENGINES: ${EXTRA_ENGINES:-chatterbox indextts cosyvoice f5 piper breezyvoice}
+        EXTRA_ENGINES: ${EXTRA_ENGINES:-}   # e.g. "chatterbox piper" to bake add-ons in; default: install from /ui

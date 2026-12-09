@@ -7,7 +7,7 @@ services:
     pull_policy: missing
     container_name: chorus-tts
     ports:
-      - "${CHORUS_PORT:-8000}:8000"
+      - "${CHORUS_PORT:-8555}:8000"             # host port 8555 -> container 8000
     environment:
       ENGINES: ${ENGINES:-qwen3,kokoro,edge,chatterbox,indextts2,cosyvoice3,f5,piper,breezyvoice}
       DEFAULT_ENGINE: ${DEFAULT_ENGINE:-qwen3}
@@ -18,8 +18,12 @@ services:
       WORKER_IDLE_SECONDS: ${WORKER_IDLE_SECONDS:-900}
       MAX_BATCH_SIZE: ${MAX_BATCH_SIZE:-8}
       BATCH_WAIT_MS: ${BATCH_WAIT_MS:-30}
-      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
-      API_KEY: ${API_KEY:-}                              # set to require Bearer auth on /v1 and /mcp
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:${CHORUS_PORT:-8555}}  # how clients reach the server (file links)
+      API_KEY: ${API_KEY:-}                              # set to require Bearer auth on /v1, /admin and /mcp
+      ADMIN_ENABLED: ${ADMIN_ENABLED:-true}              # false makes /ui read-only (no installs/downloads)
+      ACCEPT_LICENSES: ${ACCEPT_LICENSES:-}              # pre-accept, e.g. "f5,indextts2,piper" or "all"
+      HF_DOWNLOAD_WORKERS: ${HF_DOWNLOAD_WORKERS:-8}     # files fetched at once per Hugging Face repo
+      HF_XET_HIGH_PERFORMANCE: ${HF_XET_HIGH_PERFORMANCE:-1}  # parallel chunk downloads (more CPU/RAM); 0 to turn off
     volumes:
       - chorus-tts-data:/data        # model weights cache, cloned voices, generated files
     restart: unless-stopped          # starts again on reboot / Docker restart

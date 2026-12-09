@@ -35,6 +35,12 @@ class Settings:
     # Engines loaded at startup; the rest load on first use.
     preload_engines: list[str] = field(default_factory=lambda: _list("PRELOAD_ENGINES", "qwen3,kokoro,edge"))
     device: str = os.getenv("DEVICE", "cuda")
+    # Engine manager (/ui, /admin): install engines, download weights, verify
+    admin_enabled: bool = _bool("ADMIN_ENABLED", True)
+    # Files fetched at once per Hugging Face repo (huggingface_hub default is 8)
+    hf_download_workers: int = int(os.getenv("HF_DOWNLOAD_WORKERS", "8"))
+    # Pre-accept licenses for headless deployments, e.g. "f5,indextts2,piper" or "all".
+    accept_licenses: list[str] = field(default_factory=lambda: _list("ACCEPT_LICENSES", ""))
 
     # Isolated worker processes
     envs_dir: str = os.getenv("ENVS_DIR", "/opt/envs")

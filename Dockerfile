@@ -12,7 +12,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
     VIRTUAL_ENV=/opt/venv \
     PATH=/opt/venv/bin:$PATH \
-    HF_HOME=/data/hf \
+    HF_HOME=/data/hf     HF_XET_HIGH_PERFORMANCE=1 \
     DATA_DIR=/data \
     UV_LINK_MODE=copy
 
@@ -37,70 +37,20 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 RUN python -m spacy download en_core_web_sm
 
 # ---------------------------------------------------------------------------
-# Extra engines, each in its own isolated environment under /opt/envs/<name>
-# (they pin incompatible torch / transformers versions). Drop names from
-# EXTRA_ENGINES to build a smaller image.
+# Add-on engines (Chatterbox, IndexTTS-2, CosyVoice 3, F5-TTS, Piper, BreezyVoice).
+# By default NONE are baked in: install them at runtime from the /ui engine manager,
+# which runs the same recipes into the /data volume. To bake some or all into the
+# image (offline / air-gapped deployments), list them in EXTRA_ENGINES, e.g.
+#   --build-arg EXTRA_ENGINES="chatterbox indextts cosyvoice f5 piper breezyvoice"
 # ---------------------------------------------------------------------------
-ARG EXTRA_ENGINES="chatterbox indextts cosyvoice f5 piper breezyvoice"
+ARG EXTRA_ENGINES=""
 ENV ENVS_DIR=/opt/envs UV_PYTHON_INSTALL_DIR=/opt/uv-python UV_PYTHON_PREFERENCE=only-managed
-ARG CHATTERBOX_VERSION=0.1.7
-ARG INDEXTTS_REF=main
-ARG COSYVOICE_REF=main
-
-# Chatterbox (torch 2.6, MIT)
+COPY scripts/engines /srv/scripts/engines
 RUN --mount=type=cache,target=/root/.cache/uv \
-    if echo " $EXTRA_ENGINES " | grep -q " chatterbox "; then \
-      uv venv --python 3.11 /opt/envs/chatterbox && \
-      VIRTUAL_ENV=/opt/envs/chatterbox uv pip install "chatterbox-tts==${CHATTERBOX_VERSION}" ; \
-    fi
-
-# F5-TTS (torch 2.8 cu128; weights CC-BY-NC)
-RUN --mount=type=cache,target=/root/.cache/uv \
-    if echo " $EXTRA_ENGINES " | grep -q " f5 "; then \
-      uv venv --python 3.11 /opt/envs/f5 && \
-      VIRTUAL_ENV=/opt/envs/f5 uv pip install f5-tts "torch==${TORCH_VERSION}" "torchaudio==${TORCH_VERSION}" \
-        --extra-index-url ${TORCH_INDEX} --index-strategy unsafe-best-match ; \
-    fi
-
-# Piper (ONNX on CPU, GPL-3.0)
-RUN --mount=type=cache,target=/root/.cache/uv \
-    if echo " $EXTRA_ENGINES " | grep -q " piper "; then \
-      uv venv --python 3.12 /opt/envs/piper && \
-      VIRTUAL_ENV=/opt/envs/piper uv pip install piper-tts numpy ; \
-    fi
-
-# IndexTTS-2 (uv-locked project, torch 2.8; bilibili model license)
-RUN --mount=type=cache,target=/root/.cache/uv \
-    if echo " $EXTRA_ENGINES " | grep -q " indextts "; then \
-      git clone https://github.com/index-tts/index-tts.git /opt/src/index-tts && \
-      cd /opt/src/index-tts && git checkout ${INDEXTTS_REF} && \
-      UV_PROJECT_ENVIRONMENT=/opt/envs/indextts uv sync --frozen --no-dev ; \
-    fi
-
-# CosyVoice 3 (torch 2.3.1; trimmed requirements: no deepspeed / tensorrt / gradio / web server)
-RUN --mount=type=cache,target=/root/.cache/uv \
-    if echo " $EXTRA_ENGINES " | grep -q " cosyvoice "; then \
-      git clone --recursive https://github.com/FunAudioLLM/CosyVoice.git /opt/src/CosyVoice && \
-      cd /opt/src/CosyVoice && git checkout ${COSYVOICE_REF} && git submodule update --init --recursive && \
-      grep -vE '^(deepspeed|tensorrt|gradio|fastapi|uvicorn|grpcio|tensorboard)' requirements.txt > /tmp/cv-req.txt && \
-      echo "setuptools<70" > /tmp/cv-build-constraints.txt && \
-      uv venv --python 3.10 /opt/envs/cosyvoice && \
-      VIRTUAL_ENV=/opt/envs/cosyvoice uv pip install -r /tmp/cv-req.txt --index-strategy unsafe-best-match \
-        --build-constraint /tmp/cv-build-constraints.txt ; \
-    fi
-
-# BreezyVoice / "Breeze TTS" (MediaTek Research, zh-TW, CosyVoice-based; torch 2.3.1 cu118)
-RUN --mount=type=cache,target=/root/.cache/uv \
-    if echo " $EXTRA_ENGINES " | grep -q " breezyvoice "; then \
-      git clone --recursive https://github.com/mtkresearch/BreezyVoice.git /opt/src/BreezyVoice && \
-      cd /opt/src/BreezyVoice && git submodule update --init --recursive && \
-      grep -vE '^(deepspeed|gradio|fastapi|grpcio|tensorboard|https://www.modelscope.cn)' requirements.txt \
-        > /tmp/bv-req.txt && \
-      echo "setuptools<70" > /tmp/bv-build-constraints.txt && \
-      uv venv --python 3.10 /opt/envs/breezyvoice && \
-      VIRTUAL_ENV=/opt/envs/breezyvoice uv pip install -r /tmp/bv-req.txt "transformers>=4.40,<4.50" \
-        --index-strategy unsafe-best-match --build-constraint /tmp/bv-build-constraints.txt ; \
-    fi
+    for e in $EXTRA_ENGINES; do \
+      echo "=== baking engine: $e" && \
+      ENVS_DIR=/opt/envs SRC_DIR=/opt/src bash /srv/scripts/engines/$e.sh || exit 1; \
+    done
 
 WORKDIR /srv
 COPY app ./app

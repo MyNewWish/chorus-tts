@@ -35,8 +35,27 @@ class BreezyVoice(WorkerEngine):
 
         self.si = si
         self.cosyvoice = si.CustomCosyVoice(MODEL_ID)
-        self.g2pw = G2PWConverter()
+        self.g2pw = self._g2pw(G2PWConverter)
         self._prompt_cache: dict[str, tuple] = {}
+
+    @staticmethod
+    def _g2pw(converter_cls):
+        """G2PW opens an onnxruntime session without `providers`, which onnxruntime-gpu rejects.
+        Default such sessions to CPU (the polyphone model is small) while building the converter."""
+        import onnxruntime as ort
+
+        orig = ort.InferenceSession
+
+        class _CPUDefault(orig):
+            def __init__(self, *args, **kwargs):
+                kwargs.setdefault("providers", ["CPUExecutionProvider"])
+                super().__init__(*args, **kwargs)
+
+        ort.InferenceSession = _CPUDefault
+        try:
+            return converter_cls()
+        finally:
+            ort.InferenceSession = orig
 
     def _prompt(self, wav_path: str, transcript: str | None):
         key = f"{wav_path}|{transcript or ''}"
