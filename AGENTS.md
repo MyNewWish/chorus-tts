@@ -35,7 +35,13 @@ Requests flow **API/MCP → `TTSService` → Engine → audio encode**.
 
 ## Dev loop
 
-Build once, then iterate without rebuilding by mounting source over the image:
+Build once, then iterate without rebuilding by mounting source over the image. With Compose, the `docker-compose.dev.yml` overlay does exactly this (same container name, port 8000 and `chorus-tts-data` volume):
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.build.yml -f docker-compose.dev.yml up -d --build
+```
+
+Or with plain `docker run`:
 
 ```bash
 docker build -t chorus-tts:lean .

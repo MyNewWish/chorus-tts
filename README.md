@@ -141,6 +141,14 @@ To build from source without publishing:
 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```
 
+For development, add the `docker-compose.dev.yml` overlay as well. It mounts `app/`, `workers/` and `scripts/` over the image and serves on port 8000, so code changes need only `docker compose restart`, not a rebuild:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.build.yml -f docker-compose.dev.yml up -d --build
+```
+
+To skip typing the `-f` flags, put `COMPOSE_FILE=docker-compose.yml;docker-compose.build.yml;docker-compose.dev.yml` in your `.env` (use `:` instead of `;` on Linux/macOS).
+
 To bake the Qwen3 and Kokoro weights into the image (bigger image, no download on first start), add `--build-arg PRELOAD_WEIGHTS=1`.
 
 ## OpenAI-compatible API

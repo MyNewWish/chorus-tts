@@ -1,0 +1,21 @@
+# Dev overlay: build from this checkout and mount the source over the image, so code edits
+# need a restart, not a rebuild. Use it together with the build overlay:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml -f docker-compose.dev.yml up -d --build
+# After editing app/:  docker compose ... restart      (workers/ edits apply when a worker next starts)
+# Needs Compose 2.24+ for !override. Bind mounts are host paths, so this only works with a local Docker daemon.
+services:
+  chorus-tts:
+    container_name: chorus-tts-test   # the name AGENTS.md uses for `docker logs`
+    ports: !override
+      - "8000:8000"                   # same port the smoke tests use
+    environment:
+      PUBLIC_BASE_URL: http://localhost:8000
+    volumes:
+      - ./app:/srv/app
+      - ./workers:/srv/workers
+      - ./scripts:/srv/scripts
+    restart: "no"
+
+volumes:
+  chorus-tts-data:
+    name: chorus-tts-data             # share the weights cache with the plain `docker run` dev loop
