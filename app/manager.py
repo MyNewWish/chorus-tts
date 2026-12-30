@@ -29,6 +29,7 @@ RUNTIME_PYTHON = settings.data_dir / "python"
 BAKED_ENVS = Path(settings.envs_dir)
 BAKED_SRC = Path(os.getenv("BAKED_SRC_DIR", "/opt/src"))
 HF_HUB = Path(os.getenv("HF_HOME", str(settings.data_dir / "hf"))) / "hub"
+HF_TOKEN_FILE = settings.data_dir / "hf_token"  # saved in /ui
 XET_CACHE = HF_HUB.parent / "xet"  # hf_xet stages chunks here before writing the files
 MODELS_DIR = settings.data_dir / "models"
 CONSENT_FILE = settings.data_dir / "consent.json"
@@ -47,6 +48,10 @@ class Weights:
         if self.local_dir:
             return MODELS_DIR / self.local_dir
         return HF_HUB / ("models--" + self.repo.replace("/", "--"))
+
+    def marker(self) -> Path:
+        """Written when a download has finished."""
+        return MODELS_DIR / ".complete" / (self.repo.replace("/", "--") + ".json")
 
 
 @dataclass(frozen=True)
@@ -67,6 +72,7 @@ class EngineEntry:
     licenses: tuple[License, ...] = ()
     weights: tuple[Weights, ...] = ()
     weights_note: str = ""
+    gated: bool = False                   # weights need a Hugging Face login that accepted the terms
     extras: tuple[str, ...] = ()          # other downloads, relative to /data; deleted on uninstall
     notice: str = ""                      # shown in the UI, no consent needed
     sample: str = "Hello! This is a quick voice check from chorus TTS."
@@ -76,12 +82,15 @@ def _qwen_weights() -> tuple[Weights, ...]:
     return tuple(Weights(r) for r in settings.qwen_model_ids().values())
 
 
-APACHE = "https://www.apache.org/licenses/LICENSE-2.0"
+STABILITY = License(
+    "Stability AI Community License", "https://stability.ai/license", consent=True,
+    summary="Free for research and non-commercial use, and for commercial use by people and organizations with "
+            "less than USD 1 million in annual revenue. Above that you need an Enterprise license.")
 CATALOG: dict[str, EngineEntry] = {e.name: e for e in [
-    EngineEntry("qwen3", "builtin", "Qwen3-TTS",
+    EngineEntry("qwen3", "worker", "Qwen3-TTS", env="core",
                 licenses=(License("Apache-2.0", "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base"),),
                 weights=_qwen_weights()),
-    EngineEntry("kokoro", "builtin", "Kokoro-82M",
+    EngineEntry("kokoro", "worker", "Kokoro-82M", env="core",
                 licenses=(License("Apache-2.0", "https://huggingface.co/hexgrad/Kokoro-82M"),),
                 weights=(Weights("hexgrad/Kokoro-82M"),)),
     EngineEntry("edge", "builtin", "Edge TTS",
@@ -126,6 +135,20 @@ CATALOG: dict[str, EngineEntry] = {e.name: e for e in [
                                   summary="The Piper engine is GPL-3.0. Each voice has its own dataset license "
                                           "(see its model card in rhasspy/piper-voices)."),),
                 weights_note="Voices download on demand (the default voice on first use).", extras=("piper",)),
+    EngineEntry("stable-audio-3-sfx", "worker", "Stable Audio 3 Small-SFX", env="stableaudio", gated=True,
+                licenses=(STABILITY, License(
+                    "Gemma Terms of Use (text encoder)", "https://ai.google.dev/gemma/terms", consent=True,
+                    summary="The model reads prompts with Google's T5Gemma, which has its own terms and "
+                            "prohibited uses.")),
+                weights=(Weights("stabilityai/stable-audio-3-small-sfx", allow_patterns=(
+                    "model_config.json", "model.safetensors", "t5gemma-b-b-ul2/*", "LICENSE*", "NOTICE")),),
+                sample="Heavy rain on a tin roof with distant thunder"),
+    EngineEntry("stable-audio-open", "worker", "Stable Audio Open 1.0", env="stableaudio", gated=True,
+                licenses=(STABILITY,),
+                weights=(Weights("stabilityai/stable-audio-open-1.0", allow_patterns=(
+                    "model_index.json", "projection_model/*", "scheduler/*", "text_encoder/*", "tokenizer/*",
+                    "transformer/*", "vae/*", "LICENSE*")),),
+                sample="A wooden door creaks open slowly, then slams shut"),
 ]}
 
 
@@ -164,6 +187,41 @@ def revoke_consent(name: str) -> None:
         CONSENT_FILE.write_text(json.dumps(data, indent=2), "utf-8")
 
 
+# --------------------------------------------------------------------------- Hugging Face login
+_ENV_HF_TOKEN = os.environ.get("HF_TOKEN", "").strip()  # from .env / docker run, before any override
+
+
+def apply_hf_token() -> str | None:
+    """Put the active token into this process's environment, where huggingface_hub and the workers we
+    start read it. A token saved in /ui overrides the container's HF_TOKEN; removing it falls back.
+    Returns the source ("ui", "environment" or None), never the token."""
+    saved = HF_TOKEN_FILE.read_text("utf-8").strip() if HF_TOKEN_FILE.is_file() else ""
+    token = saved or _ENV_HF_TOKEN
+    if token:
+        os.environ["HF_TOKEN"] = token
+    else:
+        os.environ.pop("HF_TOKEN", None)
+    return "ui" if saved else "environment" if token else None
+
+
+def save_hf_token(token: str) -> str:
+    """Check the token with Hugging Face, store it, and return the account name."""
+    from huggingface_hub import HfApi
+
+    account = HfApi().whoami(token=token)["name"]
+    HF_TOKEN_FILE.unlink(missing_ok=True)
+    fd = os.open(HF_TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(token)
+    apply_hf_token()
+    return account
+
+
+def remove_hf_token() -> str | None:
+    HF_TOKEN_FILE.unlink(missing_ok=True)
+    return apply_hf_token()
+
+
 # --------------------------------------------------------------------------- env / src paths
 def env_dir(env: str) -> Path | None:
     """Installed env for a worker: runtime install first, then baked into the image."""
@@ -172,6 +230,27 @@ def env_dir(env: str) -> Path | None:
         if (d / "bin" / "python").exists() and ((d / ".chorus-installed").exists() or base == BAKED_ENVS):
             return d
     return None
+
+
+def is_installed(name: str) -> bool:
+    """Whether an engine's program is there. Engines that share an env also need their own weights to
+    count, or installing one would make the other look installed."""
+    e = CATALOG[name]
+    if e.kind != "worker":
+        return True
+    if env_dir(e.env) is None:  # type: ignore[arg-type]
+        return False
+    return not _sharing(e) or any(weights_ready(w) for w in e.weights)
+
+
+def _sharing(e: EngineEntry) -> list[str]:
+    """Other engines that run in the same env."""
+    return [x.name for x in CATALOG.values() if x.env == e.env and x.name != e.name]
+
+
+def weights_ready(w: Weights) -> bool:
+    p = w.path()
+    return p.is_dir() and (w.marker().exists() or _cache_complete(p))
 
 
 def src_dir(src: str) -> Path:
@@ -234,10 +313,18 @@ class Job:
                 "log": lines[-tail:] if tail else lines}
 
 
+async def _stop(name: str) -> None:
+    from .engines.worker import manager as workers
+
+    if (w := workers.workers.get(name)) is not None and w.running:
+        await workers.stop(w)
+
+
 class EngineManager:
     def __init__(self) -> None:
         self.jobs: dict[str, Job] = {}
         self.active: dict[str, Job] = {}      # engine -> running job
+        self._env_locks = collections.defaultdict(asyncio.Lock)  # engines sharing an env take turns
         try:  # last Verify result per engine, kept across restarts
             self.verify_results: dict[str, dict] = json.loads(VERIFY_FILE.read_text("utf-8"))
         except Exception:  # noqa: BLE001
@@ -269,9 +356,8 @@ class EngineManager:
         items = []
         for w in entry.weights:
             p = w.path()
-            marker = MODELS_DIR / ".complete" / (w.repo.replace("/", "--") + ".json")
             size = _du(p)
-            if size > 0 and (marker.exists() or _cache_complete(p)):
+            if size > 0 and weights_ready(w):
                 state = "complete"
             else:
                 state = "present" if size > 0 else "missing"
@@ -286,19 +372,27 @@ class EngineManager:
             state = "partial"
         return {"state": state, "bytes": sum(i["bytes"] for i in items), "repos": items, "note": entry.weights_note}
 
+    @staticmethod
+    def _removable(e: EngineEntry, d: Path | None) -> bool:
+        """Uninstall deletes the env only from the volume, and only when no other engine uses it."""
+        return d is not None and d.parent == RUNTIME_ENVS and is_installed(e.name) \
+            and not any(is_installed(n) for n in _sharing(e))
+
     def status(self, name: str, engine=None) -> dict:
         e = CATALOG[name]
         env = None
         if e.kind == "worker":
             d = env_dir(e.env)  # type: ignore[arg-type]
-            env = {"installed": d is not None, "path": str(d) if d else None,
+            env = {"installed": is_installed(name), "path": str(d) if d else None,
                    "source": None if d is None else ("image" if d.parent == BAKED_ENVS else "volume"),
-                   "bytes": _du(d) if d else 0, "info": None, "removable": bool(d and d.parent == RUNTIME_ENVS)}
+                   "bytes": _du(d) if d else 0, "info": None, "removable": self._removable(e, d),
+                   "shared_with": [CATALOG[n].title for n in _sharing(e)]}
             if d and (d / ".chorus-installed").exists():
                 env["info"] = json.loads((d / ".chorus-installed").read_text("utf-8"))
         job = self.active.get(name)
         return {
             "name": name, "title": e.title, "kind": e.kind,
+            "type": getattr(engine, "kind", "speech"), "on_gpu": getattr(engine, "on_gpu", False),
             "allowed": engine is not None,    # listed in ENGINES
             "enabled": engine is not None and name not in self.disabled,
             "description": getattr(engine, "description", ""),
@@ -309,7 +403,8 @@ class EngineManager:
             "weights": self.weights_status(e),
             "licenses": [lic.__dict__ for lic in e.licenses],
             "consent_required": consent_required(name), "consent_given": consent_given(name),
-            "notice": e.notice,
+            "notice": e.notice, "gated": e.gated,
+            "model_pages": [f"https://huggingface.co/{w.repo}" for w in e.weights] if e.gated else [],
             "job": job.as_dict(tail=0) if job else None,
             "last_verify": self.verify_results.get(name),
         }
@@ -349,10 +444,10 @@ class EngineManager:
         if e.kind != "worker":
             raise ValueError(f"{e.name} is built into the image; nothing to install")
         script = SCRIPTS_DIR / f"{e.env}.sh"
-        if engine is not None and getattr(engine, "running", False):
-            job.write("stopping running worker")
-            await engine.stop()
-        env = {**os.environ, "ENVS_DIR": str(RUNTIME_ENVS), "SRC_DIR": str(RUNTIME_SRC),
+        for name in (e.name, *_sharing(e)):
+            await _stop(name)
+        env = {**{k: v for k, v in os.environ.items() if k != "HF_TOKEN"},  # the recipes run third-party code
+               "ENVS_DIR": str(RUNTIME_ENVS), "SRC_DIR": str(RUNTIME_SRC),
                "UV_PYTHON_INSTALL_DIR": str(RUNTIME_PYTHON), "UV_NO_CACHE": "1",
                "UV_PYTHON_PREFERENCE": "only-managed", "VIRTUAL_ENV": ""}
         job.write(f"$ bash {script}")
@@ -377,6 +472,7 @@ class EngineManager:
             job.write("nothing to pre-download: " + (e.weights_note or e.notice or "no local weights"))
             return {}
         from huggingface_hub import snapshot_download
+        from huggingface_hub.errors import HfHubHTTPError
 
         loop = asyncio.get_running_loop()
         workers = settings.hf_download_workers
@@ -392,7 +488,18 @@ class EngineManager:
                 kwargs["allow_patterns"] = list(w.allow_patterns)
             if w.local_dir:
                 kwargs["local_dir"] = str(target)
-            fut = loop.run_in_executor(None, lambda: snapshot_download(**kwargs))
+
+            def get() -> None:
+                try:
+                    snapshot_download(**kwargs)
+                except HfHubHTTPError as ex:
+                    if getattr(ex.response, "status_code", None) not in (401, 403):
+                        raise
+                    raise PermissionError(
+                        f"Hugging Face refused access to {w.repo}. Accept its terms at https://huggingface.co/{w.repo} "
+                        "and check that your token belongs to the same account and can read gated models") from None
+
+            fut = loop.run_in_executor(None, get)
             # Progress counts the xet chunk cache too (shared by concurrent repos, so the rate is
             # approximate when an engine has several repos).
             def seen() -> int:
@@ -408,9 +515,8 @@ class EngineManager:
                 if not fut.done():
                     job.write(f"  {w.repo}: {(now_b - start) / 1e9:.2f} GB fetched, {rate / 1e6:.0f} MB/s")
             await fut
-            marker = MODELS_DIR / ".complete" / (w.repo.replace("/", "--") + ".json")
-            marker.parent.mkdir(parents=True, exist_ok=True)
-            marker.write_text(json.dumps({"repo": w.repo, "at": time.time()}), "utf-8")
+            w.marker().parent.mkdir(parents=True, exist_ok=True)
+            w.marker().write_text(json.dumps({"repo": w.repo, "at": time.time()}), "utf-8")
             job.write(f"  {w.repo}: done, {_du(target) / 1e9:.2f} GB")
 
         t0 = time.time()
@@ -426,11 +532,15 @@ class EngineManager:
         e = CATALOG[job.engine]
         if not consent_given(e.name):
             raise PermissionError("license consent required before installing")
-        if env_dir(e.env) is None:  # type: ignore[arg-type]
-            await self.install(job, engine)
-        else:
-            job.write("program already installed; checking the model files")
-        return await self.download(job)
+        async with self._env_locks[e.env]:
+            if env_dir(e.env) is None:  # type: ignore[arg-type]
+                await self.install(job, engine)
+            else:
+                job.write("program already installed; checking the model files")
+        res = await self.download(job)
+        if engine is not None:
+            engine.reset_cache()
+        return res
 
     async def uninstall(self, job: Job, engine) -> dict:
         """Remove the environment, source checkout, weights and other downloads of an add-on."""
@@ -439,19 +549,26 @@ class EngineManager:
         for rel in e.extras:
             freed += await asyncio.to_thread(_du, settings.data_dir / rel)
             await asyncio.to_thread(shutil.rmtree, settings.data_dir / rel, True)
-        d = env_dir(e.env)  # type: ignore[arg-type]
-        if d is not None and d.parent == RUNTIME_ENVS:
-            freed += await asyncio.to_thread(_du, d)
-            await self.remove_env(e.name, engine)
-        elif d is not None:
-            job.write("the program is part of the image, so only the model files were removed")
+        async with self._env_locks[e.env]:
+            d = env_dir(e.env)  # type: ignore[arg-type]
+            # Being installed counts too: that job checked the env and is now downloading weights.
+            users = [n for n in _sharing(e) if is_installed(n) or n in self.active and self.active[n].action == "install"]
+            if d is None:
+                pass
+            elif d.parent != RUNTIME_ENVS:
+                job.write("the program is part of the image, so only the model files were removed")
+            elif users:
+                job.write(f"kept the program: {', '.join(CATALOG[n].title for n in users)} uses it too")
+            else:
+                freed += await asyncio.to_thread(_du, d)
+                await self.remove_env(e.name, engine)
         if e.name in self.disabled:  # a later install starts enabled
             self.set_enabled(e.name, True)
         job.write(f"freed {freed / 1e9:.1f} GB")
         return {"freed_bytes": freed}
 
     async def verify(self, job: Job, service) -> dict:
-        from .schemas import SpeechRequest
+        from .schemas import SoundRequest, SpeechRequest
 
         e = CATALOG[job.engine]
         if not consent_given(e.name):
@@ -461,9 +578,12 @@ class EngineManager:
         t0 = time.time()
         await service.engines[e.name].load()
         load_s = time.time() - t0
-        job.write(f"loaded in {load_s:.1f}s; synthesizing: {e.sample!r}")
+        job.write(f"loaded in {load_s:.1f}s; generating: {e.sample!r}")
         t1 = time.time()
-        out = await service.speak(SpeechRequest(model=public, input=e.sample, response_format="mp3"))
+        if service.engines[e.name].kind == "sound":
+            out = await service.sound(SoundRequest(model=public, prompt=e.sample))
+        else:
+            out = await service.speak(SpeechRequest(model=public, input=e.sample))
         synth_s = time.time() - t1
         fid = service.save_output(out)
         res = {"ok": True, "at": time.time(), "load_seconds": round(load_s, 1),
@@ -483,8 +603,8 @@ class EngineManager:
             return {"removed": False}
         if d.parent != RUNTIME_ENVS:
             raise ValueError("this environment is baked into the image; it cannot be removed at runtime")
-        if engine is not None and getattr(engine, "running", False):
-            await engine.stop()
+        for n in (name, *_sharing(e)):
+            await _stop(n)
         await asyncio.to_thread(shutil.rmtree, d, True)
         if e.src:
             await asyncio.to_thread(shutil.rmtree, RUNTIME_SRC / e.src, True)
@@ -495,14 +615,15 @@ class EngineManager:
 
     async def remove_weights(self, name: str, engine) -> dict:
         e = CATALOG[name]
-        if engine is not None and getattr(engine, "running", False):
-            await engine.stop()
+        await _stop(name)
+        if engine is not None and hasattr(engine, "reset_cache"):
+            engine.reset_cache()
         freed = 0
         for w in e.weights:
             p = w.path()
             freed += _du(p)
             await asyncio.to_thread(shutil.rmtree, p, True)
-            (MODELS_DIR / ".complete" / (w.repo.replace("/", "--") + ".json")).unlink(missing_ok=True)
+            w.marker().unlink(missing_ok=True)
         self._set_verify(name, None)
         return {"freed_bytes": freed}
 

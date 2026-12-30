@@ -1,17 +1,19 @@
 """Admin API used by the /ui engine manager (protected by API_KEY like the rest of the API)."""
 from __future__ import annotations
 
+import asyncio
 import shutil
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, RedirectResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, SecretStr
 
 from .config import settings
-from .engines.worker import WorkerProcessEngine
+from .engines.worker import WorkerProcessEngine, gpu_memory
 from .engines.worker import manager as workers
-from .manager import CATALOG, consent_given, give_consent, manager, revoke_consent
+from .manager import (CATALOG, apply_hf_token, consent_given, give_consent, manager, remove_hf_token, revoke_consent,
+                      save_hf_token)
 from .service import service
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -46,18 +48,12 @@ def _start(name: str, action: str, fn):
 @router.get("/system")
 async def system():
     info: dict = {"api_key_set": bool(settings.api_key), "admin_enabled": settings.admin_enabled,
-                  "default_engine": settings.default_engine, "max_active_workers": settings.max_active_workers,
-                  "public_base_url": settings.public_base_url or None}
+                  "default_engine": service.default_engine(), "max_active_workers": settings.max_active_workers,
+                  "public_base_url": settings.public_base_url or None, "hf_token": apply_hf_token()}
     du = shutil.disk_usage(settings.data_dir)
     info["data_disk"] = {"path": str(settings.data_dir), "total": du.total, "free": du.free}
-    try:
-        import torch
-
-        if torch.cuda.is_available():
-            free, total = torch.cuda.mem_get_info()
-            info["gpu"] = {"name": torch.cuda.get_device_name(0), "total": total, "free": free}
-    except Exception:  # noqa: BLE001
-        pass
+    if gpu := await gpu_memory():
+        info["gpu"] = {"free": gpu[0], "total": gpu[1], "name": gpu[2]}
     return info
 
 
@@ -70,6 +66,36 @@ async def list_engines():
 async def get_engine(name: str):
     _entry(name)
     return manager.status(name, service.engines.get(name))
+
+
+class HfToken(BaseModel):
+    token: SecretStr
+
+
+@router.put("/hf-token")
+async def set_hf_token(body: HfToken):
+    """Store a Hugging Face token for gated models. It is checked first and can never be read back.
+    It overrides the container's HF_TOKEN until it is removed."""
+    _guard()
+    token = body.token.get_secret_value().strip()
+    if not token:
+        raise HTTPException(400, "the token is empty")
+    try:
+        account = await asyncio.to_thread(save_hf_token, token)
+    except Exception as e:  # noqa: BLE001
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        # Never echo the exception: it could carry request details.
+        if status in (401, 403):
+            raise HTTPException(400, "Hugging Face rejected this token") from None
+        raise HTTPException(502, f"could not check the token with Hugging Face ({type(e).__name__})") from None
+    return {"account": account}
+
+
+@router.delete("/hf-token")
+async def delete_hf_token():
+    """Remove the token saved in /ui, falling back to the container's HF_TOKEN if there is one."""
+    _guard()
+    return {"hf_token": remove_hf_token()}
 
 
 class Consent(BaseModel):
@@ -146,9 +172,9 @@ async def verify(name: str):
 async def unload(name: str):
     _guard()
     eng = service.engines.get(name)
-    if eng is None or not hasattr(eng, "stop"):
-        raise HTTPException(400, "only worker engines can be unloaded at runtime")
-    await eng.stop()
+    if not isinstance(eng, WorkerProcessEngine):
+        raise HTTPException(400, f"{name} does not run on this machine")
+    await workers.stop(eng)
     return {"engine": name, "loaded": False}
 
 

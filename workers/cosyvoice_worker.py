@@ -37,6 +37,9 @@ class CosyVoice(WorkerEngine):
 
         self.model = AutoModel(model_dir=MODEL_DIR)
 
+    def onnx_sessions(self):
+        return [(self.model.frontend, "speech_tokenizer_session")]
+
     def synth(self, item: dict):
         import torch
 

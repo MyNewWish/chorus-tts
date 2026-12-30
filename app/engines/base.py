@@ -11,9 +11,9 @@ class SynthRequest:
     text: str
     voice: str | None = None            # engine-specific preset voice / speaker
     language: str | None = None
-    instructions: str | None = None     # style / emotion prompt (Qwen3 CustomVoice & VoiceDesign)
+    instructions: str | None = None     # style / emotion prompt
     speed: float = 1.0
-    # Voice cloning (Qwen3 Base). Either a stored voice or an ad-hoc reference.
+    # Voice cloning. Either a stored voice or an ad-hoc reference.
     clone_key: str | None = None        # cache key for the clone prompt
     ref_audio: tuple[np.ndarray, int] | None = None
     ref_text: str | None = None
@@ -23,7 +23,7 @@ class SynthRequest:
 
 @dataclass
 class SynthResult:
-    audio: np.ndarray  # mono float32
+    audio: np.ndarray  # float32: (samples,) mono, or (samples, channels) from sound engines
     sample_rate: int
 
 
@@ -43,6 +43,7 @@ class VoiceInfo:
 
 class Engine(ABC):
     name: str = "base"
+    kind: str = "speech"                # speech | sound
     supports_clone: bool = False
     uses_gpu: bool = False
     description: str = ""

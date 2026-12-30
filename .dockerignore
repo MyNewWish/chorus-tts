@@ -6,3 +6,6 @@ data
 out
 *.wav
 *.mp3
+.env
+.env.*
+.claude

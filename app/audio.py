@@ -74,15 +74,19 @@ def change_speed(wav: np.ndarray, sr: int, speed: float) -> np.ndarray:
 def encode_audio(wav: np.ndarray, sr: int, fmt: str) -> bytes:
     if fmt not in FORMATS:
         raise ValueError(f"Unsupported response_format '{fmt}'. Use one of {list(FORMATS)}")
-    wav = np.clip(wav.astype(np.float32), -1.0, 1.0)
+    wav = np.clip(wav.astype(np.float32), -1.0, 1.0)  # (samples,) or (samples, channels)
+    channels = wav.shape[1] if wav.ndim > 1 else 1
     if fmt == "wav":
         buf = io.BytesIO()
         sf.write(buf, wav, sr, format="WAV", subtype="PCM_16")
         return buf.getvalue()
-    pcm_in = ["-f", "f32le", "-ar", str(sr), "-ac", "1", "-i", "pipe:0"]
+    pcm_in = ["-f", "f32le", "-ar", str(sr), "-ac", str(channels), "-i", "pipe:0"]
     if fmt == "pcm":
-        return _ffmpeg([*pcm_in, "-ar", str(PCM_RATE), "-f", "s16le", "pipe:1"], wav.tobytes())
-    return _ffmpeg([*pcm_in, *FORMATS[fmt][1], "pipe:1"], wav.tobytes())
+        return _ffmpeg([*pcm_in, "-ac", "1", "-ar", str(PCM_RATE), "-f", "s16le", "pipe:1"], wav.tobytes())
+    args = FORMATS[fmt][1]
+    if channels > 1 and "-b:a" in args:  # stereo sound effects need more than speech does
+        args = [*args, "-b:a", "192k"]
+    return _ffmpeg([*pcm_in, *args, "pipe:1"], wav.tobytes())
 
 
 def concat(wavs: list[np.ndarray], sr: int, gap_ms: int = 120) -> np.ndarray:

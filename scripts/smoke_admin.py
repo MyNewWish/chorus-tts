@@ -79,5 +79,9 @@ job("POST", "/setup")
 print("ok  install again (repair)")
 job("POST", "/verify")
 check(True)
+for body, status in ((b'{"token": ""}', 400), (b'{"token": "hf_not_a_token"}', 400)):
+    r = c.put("/admin/hf-token", content=body, headers={"Content-Type": "application/json"})
+    assert r.status_code == status and "hf_not" not in r.text, r.text
+print("ok  bad Hugging Face tokens are rejected and not echoed")
 assert c.delete("/admin/engines/edge").status_code == 400, "built-in engines cannot be uninstalled"
 print("ALL OK")

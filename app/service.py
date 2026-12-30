@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import random
 import re
 import time
 import uuid
@@ -11,8 +12,8 @@ from dataclasses import dataclass
 
 from .audio import decode_audio, encode_audio, load_audio_source, media_type
 from .config import settings
-from .engines.base import Engine, SynthRequest, VoiceInfo
-from .schemas import SpeechRequest
+from .engines.base import Engine, SynthRequest, SynthResult, VoiceInfo
+from .schemas import SoundRequest, SpeechRequest
 from .voices import VoiceStore
 
 log = logging.getLogger("chorus-tts.service")
@@ -29,10 +30,15 @@ MODEL_ALIASES = {
     "piper": "piper", "piper-tts": "piper",
     "breezyvoice": "breezyvoice", "breezy": "breezyvoice", "breeze": "breezyvoice", "breeze-tts": "breezyvoice",
     "breezyvoice-300m": "breezyvoice",
+    "stable-audio-3-sfx": "stable-audio-3-sfx", "stable-audio-3-small-sfx": "stable-audio-3-sfx",
+    "stable-audio-3": "stable-audio-3-sfx",
+    "stable-audio-open": "stable-audio-open", "stable-audio-open-1.0": "stable-audio-open",
 }
 PUBLIC_MODEL_NAMES = {"qwen3": "qwen3-tts", "kokoro": "kokoro", "edge": "edge-tts", "chatterbox": "chatterbox",
                       "indextts2": "indextts2", "cosyvoice3": "cosyvoice3", "f5": "f5-tts", "piper": "piper",
-                      "breezyvoice": "breezyvoice"}
+                      "breezyvoice": "breezyvoice", "stable-audio-3-sfx": "stable-audio-3-sfx",
+                      "stable-audio-open": "stable-audio-open"}
+DEFAULT_SOUND_ENGINE = "stable-audio-3-sfx"
 OPENAI_MODELS = {"tts-1", "tts-1-hd", "gpt-4o-mini-tts", "", "default"}
 KOKORO_VOICE_RE = re.compile(r"^[abefhijpz][fm]_[a-z]+$")
 PIPER_VOICE_RE = re.compile(r"^[a-z]{2,3}_[A-Z]{2}-[A-Za-z0-9_]+-(x_low|low|medium|high)$")
@@ -49,6 +55,7 @@ class SpeechOutput:
     fmt: str
     engine: str
     duration: float
+    seed: int | None = None             # sound effects only
 
 
 class TTSService:
@@ -59,15 +66,9 @@ class TTSService:
 
     # ------------------------------------------------------------- lifecycle
     async def startup(self) -> None:
-        if "qwen3" in settings.engines:
-            from .engines.qwen3 import Qwen3Engine
-            self.engines["qwen3"] = Qwen3Engine()
-        if "kokoro" in settings.engines:
-            from .engines.kokoro_engine import KokoroEngine
-            self.engines["kokoro"] = KokoroEngine()
-        if "edge" in settings.engines:
-            from .engines.edge import EdgeEngine
-            self.engines["edge"] = EdgeEngine()
+        from .manager import apply_hf_token
+
+        apply_hf_token()
         from .engines import worker as wk
         for i, name in enumerate(wk.SPECS):
             if name not in settings.engines:
@@ -76,10 +77,11 @@ class TTSService:
             self.engines[name] = wk.WorkerProcessEngine(name, settings.worker_base_port + i)
             if not wk.installed(name):
                 log.info("engine %s is not installed (install it from /ui)", name)
+        if "edge" in settings.engines:
+            from .engines.edge import EdgeEngine
+            self.engines["edge"] = EdgeEngine()
         if not self.engines:
             raise RuntimeError("No engines enabled; set ENGINES")
-        if settings.default_engine not in self.engines:
-            settings.default_engine = next(iter(self.engines))
         for name, eng in self.engines.items():
             if name not in settings.preload_engines:
                 continue
@@ -115,17 +117,26 @@ class TTSService:
                     f"POST /admin/engines/{name}/consent, or set ACCEPT_LICENSES={name}")
         return None
 
-    def available(self) -> list[str]:
-        """Engines exposed through the REST API and MCP."""
-        return [n for n in self.engines if self.unavailable(n) is None]
+    def available(self, kind: str | None = None) -> list[str]:
+        """Engines exposed through the REST API and MCP; kind: speech, sound or None for all."""
+        return [n for n, e in self.engines.items() if kind in (None, e.kind) and self.unavailable(n) is None]
+
+    def default_engine(self) -> str:
+        """DEFAULT_ENGINE, or while that one is not usable, Qwen3 or Kokoro: the local engines that know
+        the OpenAI voice names. Never Edge by itself, because Edge sends the text to Microsoft."""
+        want = settings.default_engine
+        return next((n for n in (want, "qwen3", "kokoro") if n in self.engines and self.unavailable(n) is None), want)
 
     def route(self, req: SpeechRequest) -> str:
         model = (req.model or "").strip().lower()
         if model in MODEL_ALIASES:
-            return MODEL_ALIASES[model]
+            name = MODEL_ALIASES[model]
+            if name in self.engines and self.engines[name].kind != "speech":
+                raise UserError(f"'{req.model}' generates sound effects, not speech; use /v1/audio/sound-effects")
+            return name
         if model not in OPENAI_MODELS:
             raise UserError(f"unknown model '{req.model}'. Use tts-1 or one of "
-                            f"{[PUBLIC_MODEL_NAMES[e] for e in self.available()]}")
+                            f"{[PUBLIC_MODEL_NAMES[e] for e in self.available('speech')]}")
         # OpenAI generic model name: infer engine from the request.
         voice = (req.voice or "").strip()
         if req.reference_audio or req.voice_design or self._stored_voice_name(voice):
@@ -136,7 +147,7 @@ class TTSService:
             return "kokoro"
         if PIPER_VOICE_RE.match(voice) and "piper" in self.engines:
             return "piper"
-        return settings.default_engine
+        return self.default_engine()
 
     def _stored_voice_name(self, voice: str | None) -> str | None:
         if not voice:
@@ -175,11 +186,11 @@ class TTSService:
         return engine, sreq
 
     # ------------------------------------------------------------- synthesis
-    async def _encode(self, result, fmt: str, engine: str) -> SpeechOutput:
+    async def _encode(self, result: SynthResult, fmt: str, engine: str, seed: int | None = None) -> SpeechOutput:
         data = await asyncio.get_running_loop().run_in_executor(
             None, encode_audio, result.audio, result.sample_rate, fmt)
         return SpeechOutput(data=data, media_type=media_type(fmt), fmt=fmt, engine=engine,
-                            duration=round(len(result.audio) / result.sample_rate, 3))
+                            duration=round(len(result.audio) / result.sample_rate, 3), seed=seed)
 
     async def speak(self, req: SpeechRequest) -> SpeechOutput:
         engine, sreq = await self.build(req)
@@ -190,40 +201,71 @@ class TTSService:
         return await self._encode(result, req.response_format, engine)
 
     async def speak_batch(self, reqs: list[SpeechRequest]) -> list[SpeechOutput | Exception]:
+        return await self._batch(reqs, self.build)
+
+    def build_sound(self, req: SoundRequest) -> tuple[str, SynthRequest]:
+        prompt = req.prompt.strip()
+        if not prompt:
+            raise UserError("prompt is empty")
+        if len(prompt) > settings.max_input_chars:
+            raise UserError(f"prompt longer than {settings.max_input_chars} characters")
+        if req.model:
+            name = MODEL_ALIASES.get(req.model.strip().lower())
+            if name is None:
+                raise UserError(f"unknown model '{req.model}'. Sound models: {self.available('sound')}")
+            if name in self.engines and self.engines[name].kind != "sound":
+                raise UserError(f"'{req.model}' generates speech, not sound effects; use /v1/audio/speech")
+        else:
+            usable = self.available("sound")
+            name = DEFAULT_SOUND_ENGINE if DEFAULT_SOUND_ENGINE in usable or not usable else usable[0]
+        limit = self._engine(name).spec.max_seconds  # type: ignore[attr-defined]
+        if req.duration > limit:
+            raise UserError(f"{PUBLIC_MODEL_NAMES[name]} generates at most {limit:g} seconds (asked for "
+                            f"{req.duration:g})")
+        seed = random.randrange(2**32) if req.seed is None else req.seed
+        return name, SynthRequest(text=prompt, options={
+            **(req.options or {}), "duration": req.duration, "seed": seed, "negative_prompt": req.negative_prompt})
+
+    async def sound(self, req: SoundRequest) -> SpeechOutput:
+        out = (await self.sound_batch([req]))[0]
+        if isinstance(out, (ValueError, KeyError)):
+            raise UserError(str(out)) from out
+        if isinstance(out, Exception):
+            raise out
+        return out
+
+    async def sound_batch(self, reqs: list[SoundRequest]) -> list[SpeechOutput | Exception]:
+        async def build(req: SoundRequest) -> tuple[str, SynthRequest]:
+            return self.build_sound(req)
+
+        return await self._batch(reqs, build)
+
+    async def _batch(self, reqs: list, build) -> list[SpeechOutput | Exception]:
+        """Run many requests: one job per engine, so each model loads once. Results keep the order of
+        `reqs`; a failed item becomes an exception in its place and does not affect the others."""
         if len(reqs) > settings.max_batch_items:
             raise UserError(f"batch too large (max {settings.max_batch_items} items)")
-        built: list[tuple[str, SynthRequest] | Exception] = []
-        for r in reqs:
+        results: list[SpeechOutput | Exception] = [RuntimeError("not processed")] * len(reqs)
+        groups: dict[str, list[tuple[int, SynthRequest]]] = {}
+        for i, r in enumerate(reqs):
             try:
-                built.append(await self.build(r))
+                engine, sreq = await build(r)
+                groups.setdefault(engine, []).append((i, sreq))
             except Exception as e:  # noqa: BLE001
-                built.append(e)
-        # A batch targets exactly one engine. Mixing engines would load several models at once
-        # (add-on workers would bypass MAX_ACTIVE_WORKERS), so it is rejected up front.
-        groups: dict[str, list[int]] = {}
-        for i, b in enumerate(built):
-            if not isinstance(b, Exception):
-                groups.setdefault(b[0], []).append(i)
-        if len(groups) > 1:
-            detail = "; ".join(f"{e}: items {', '.join(map(str, idx))}" for e, idx in groups.items())
-            raise UserError(f"a batch must use a single engine, but its items resolve to several ({detail}). "
-                            "Send one batch per engine (set the same `model` on every item).")
-        results: list[SpeechOutput | Exception | None] = [
-            b if isinstance(b, Exception) else None for b in built]
+                results[i] = e
 
-        async def run_group(engine: str, idxs: list[int]) -> None:
-            outs = await self.engines[engine].synthesize_many([built[i][1] for i in idxs])  # type: ignore[index]
-            for i, o in zip(idxs, outs):
-                if isinstance(o, Exception):
-                    results[i] = o
-                else:
-                    try:
-                        results[i] = await self._encode(o, reqs[i].response_format, engine)
-                    except Exception as e:  # noqa: BLE001
-                        results[i] = e
+        async def run_group(engine: str, items: list[tuple[int, SynthRequest]]) -> None:
+            outs = await self.engines[engine].synthesize_many([sreq for _, sreq in items])
+            for (i, sreq), o in zip(items, outs):
+                try:
+                    if isinstance(o, Exception):
+                        raise o
+                    results[i] = await self._encode(o, reqs[i].response_format, engine, (sreq.options or {}).get("seed"))
+                except Exception as e:  # noqa: BLE001
+                    results[i] = e
 
-        await asyncio.gather(*(run_group(e, idx) for e, idx in groups.items()))
-        return results  # type: ignore[return-value]
+        await asyncio.gather(*(run_group(e, items) for e, items in groups.items()))
+        return results
 
     # ------------------------------------------------------------- models
     async def describe_model(self, engine: str) -> dict:
@@ -235,17 +277,18 @@ class TTSService:
             langs = list(eng.languages)
         return {
             "id": PUBLIC_MODEL_NAMES[engine], "object": "model", "owned_by": "chorus-tts", "engine": engine,
-            "description": eng.description, "license": eng.license,
+            "type": eng.kind, "description": eng.description, "license": eng.license,
             "languages": langs, "voice_clone": eng.supports_clone,
             "instructions": eng.supports_instructions, "gpu": eng.uses_gpu,
-            "loaded": getattr(eng, "running", getattr(eng, "_loaded", True)),
+            "loaded": getattr(eng, "running", True),
             "installed": getattr(eng, "installed", True), "default_voice": eng.default_voice(),
-            "default": engine == settings.default_engine,
+            "default": engine == self.default_engine(),
+            **({"max_seconds": eng.spec.max_seconds} if eng.kind == "sound" else {}),  # type: ignore[attr-defined]
         }
 
     async def list_models(self) -> list[dict]:
         out = [{"id": m, "object": "model", "owned_by": "chorus-tts", "alias_for": PUBLIC_MODEL_NAMES[
-            settings.default_engine], "description": "OpenAI-compatible alias for DEFAULT_ENGINE "
+            self.default_engine()], "description": "OpenAI-compatible alias for DEFAULT_ENGINE "
             "(the voice can also select the engine)"} for m in ("tts-1", "tts-1-hd", "gpt-4o-mini-tts")]
         out += list(await asyncio.gather(*(self.describe_model(e) for e in self.available())))
         return out
@@ -253,7 +296,7 @@ class TTSService:
     def resolve_model_id(self, model_id: str) -> str:
         key = model_id.strip().lower()
         if key in OPENAI_MODELS:
-            return settings.default_engine
+            return self.default_engine()
         if key in MODEL_ALIASES:
             return MODEL_ALIASES[key]
         raise UserError(f"unknown model '{model_id}'")
@@ -273,7 +316,7 @@ class TTSService:
                 out.append(VoiceInfo(id=meta["name"], engine="qwen3", name=meta["name"],
                                      language=meta.get("language"), description=meta.get("description"),
                                      cloned=True).as_dict())
-        for name in self.available():
+        for name in self.available("speech"):
             if engine in (None, name):
                 out.extend(v.as_dict() for v in await self.engines[name].list_voices())
         return out
@@ -289,18 +332,10 @@ class TTSService:
             raise UserError(str(e)) from e
         except ValueError as e:
             raise UserError(str(e)) from e
-        self._invalidate(name)
         return meta
 
     def delete_voice(self, name: str) -> bool:
-        ok = self.voices.delete(name)
-        self._invalidate(name)
-        return ok
-
-    def _invalidate(self, name: str) -> None:
-        eng = self.engines.get("qwen3")
-        if eng is not None and hasattr(eng, "invalidate_clone"):
-            eng.invalidate_clone(f"voice:{name}:")  # type: ignore[attr-defined]
+        return self.voices.delete(name)
 
     # ------------------------------------------------------------- files
     def save_output(self, out: SpeechOutput) -> str:
@@ -315,23 +350,16 @@ class TTSService:
         while True:
             try:
                 cutoff = time.time() - settings.output_ttl_seconds
-                for p in settings.outputs_dir.iterdir():
-                    if p.is_file() and p.stat().st_mtime < cutoff:
-                        p.unlink(missing_ok=True)
+                for d in (settings.outputs_dir, settings.data_dir / "tmp" / "refs"):  # refs: clips sent to workers
+                    for p in d.iterdir() if d.is_dir() else ():
+                        if p.is_file() and p.stat().st_mtime < cutoff:
+                            p.unlink(missing_ok=True)
             except Exception:  # noqa: BLE001
                 log.exception("cleanup failed")
             await asyncio.sleep(600)
 
     def health(self) -> dict:
-        info: dict = {"status": "ok", "engines": self.available(), "default_engine": settings.default_engine}
-        try:
-            import torch
-            if torch.cuda.is_available():
-                info["gpu"] = torch.cuda.get_device_name(0)
-                info["gpu_mem_allocated_mb"] = round(torch.cuda.memory_allocated() / 2**20)
-        except Exception:  # noqa: BLE001
-            pass
-        return info
+        return {"status": "ok", "engines": self.available(), "default_engine": self.default_engine()}
 
 
 service = TTSService()

@@ -10,13 +10,14 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import AudioContent, TextContent
 
 from .audio import load_audio_source
-from .schemas import SpeechRequest
+from .schemas import SoundRequest, SpeechRequest
 from .service import PUBLIC_MODEL_NAMES, TTSService, service
 
-INSTRUCTIONS = """Local text-to-speech server with several engines (selected by `model`).
+INSTRUCTIONS = """Local text-to-speech and sound-effects server with several engines (selected by `model`).
 Use list_models to see which engines are available and what each one supports (languages, voice cloning,
 style instructions), and list_voices to discover voices.
-Some engines start on demand; the first call to one may take a while.
+Engines share one GPU and take turns, so a call may wait for others; the first call to an engine loads it
+and may take a while. To generate several clips, one batch call is faster than many single calls.
 Clone a voice once with register_voice, then use its name as `voice`.
 Audio is returned inline (base64) and as a download URL."""
 
@@ -32,20 +33,27 @@ OPTION_HINTS = {
 class ChorusMCP(MCPServer):
     """Fills the engine names into tool descriptions on every tools/list, so clients are only told
     about engines that are enabled and installed. Placeholders: <MODELS>, <CLONE_MODELS>, <ENGINES>,
-    <OPTIONS>."""
+    <OPTIONS>, <SOUND_MODELS>. The sound tools are listed only when a sound model is available."""
+
+    SOUND_TOOLS = {"generate_sound_effect", "batch_generate_sound_effects"}
 
     async def list_tools(self):
-        names = service.available()
+        names = service.available("speech")
+        sound = [f"{PUBLIC_MODEL_NAMES[n]} (up to {service.engines[n].spec.max_seconds:g} s)"
+                 for n in service.available("sound")]
         clone = [PUBLIC_MODEL_NAMES[n] for n in names if service.engines[n].supports_clone]
         fill = {
             "<MODELS>": ", ".join(["tts-1 (default engine, auto-routed by voice)",
                                    *(PUBLIC_MODEL_NAMES[n] for n in names)]),
             "<CLONE_MODELS>": ", ".join(clone) or "none available",
             "<ENGINES>": ", ".join(names),
+            "<SOUND_MODELS>": ", ".join(sound),
             "<OPTIONS>": "; ".join(OPTION_HINTS[n] for n in names if n in OPTION_HINTS) or "none for these engines",
         }
         tools = []
         for tool in await super().list_tools():
+            if tool.name in self.SOUND_TOOLS and not sound:
+                continue
             text = tool.description or ""
             for key, value in fill.items():
                 text = text.replace(key, value)
@@ -70,11 +78,13 @@ def build_http_app():
     )
 
 
-async def _result(svc: TTSService, req: SpeechRequest, include_audio: bool) -> list[Any]:
-    out = await svc.speak(req)
+async def _result(svc: TTSService, req: SpeechRequest | SoundRequest, include_audio: bool) -> list[Any]:
+    out = await (svc.sound(req) if isinstance(req, SoundRequest) else svc.speak(req))
     fid = svc.save_output(out)
     info = {"engine": out.engine, "format": out.fmt, "duration_seconds": out.duration,
             "bytes": len(out.data), "url": svc.file_url(fid)}
+    if out.seed is not None:
+        info["seed"] = out.seed
     blocks: list[Any] = [TextContent(type="text", text=json.dumps(info))]
     if include_audio:
         blocks.append(AudioContent(type="audio", data=base64.b64encode(out.data).decode(), mimeType=out.media_type))
@@ -169,8 +179,8 @@ async def design_voice_speech(
 async def batch_text_to_speech(items: list[dict], format: str = "mp3", include_audio: bool = False) -> list[Any]:
     """Synthesize many texts in one call (GPU-batched). Returns a download URL per item.
 
-    All items must use the same engine: give every item the same `model` (or leave it out for the
-    default engine). A batch that mixes engines is rejected; send one batch per engine instead.
+    Items may use different models: each model is loaded once, and results come back in the order of
+    the items. One failed item does not affect the others.
 
     Args:
         items: List of objects with keys: text (required), and optionally id, voice, model, language,
@@ -185,7 +195,10 @@ async def batch_text_to_speech(items: list[dict], format: str = "mp3", include_a
             voice=it.get("voice"), language=it.get("language"), instructions=it.get("instructions"),
             speed=float(it.get("speed", 1.0)), reference_audio=it.get("reference_audio"),
             reference_text=it.get("reference_text"), options=it.get("options"), response_format=format))  # type: ignore[arg-type]
-    outs = await service.speak_batch(reqs)
+    return _batch_result(items, await service.speak_batch(reqs), include_audio)
+
+
+def _batch_result(items: list[dict], outs: list, include_audio: bool) -> list[Any]:
     summary, audio_blocks = [], []
     for i, (it, out) in enumerate(zip(items, outs)):
         rid = str(it.get("id", i))
@@ -194,7 +207,7 @@ async def batch_text_to_speech(items: list[dict], format: str = "mp3", include_a
             continue
         fid = service.save_output(out)
         summary.append({"id": rid, "ok": True, "engine": out.engine, "duration_seconds": out.duration,
-                        "url": service.file_url(fid)})
+                        "url": service.file_url(fid), **({} if out.seed is None else {"seed": out.seed})})
         if include_audio:
             audio_blocks.append(AudioContent(type="audio", data=base64.b64encode(out.data).decode(),
                                              mimeType=out.media_type))
@@ -202,8 +215,53 @@ async def batch_text_to_speech(items: list[dict], format: str = "mp3", include_a
 
 
 @mcp.tool()
+async def generate_sound_effect(
+    prompt: str,
+    duration: float = 5.0,
+    model: str | None = None,
+    seed: int | None = None,
+    negative_prompt: str | None = None,
+    format: str = "mp3",
+    include_audio: bool = True,
+    options: dict | None = None,
+) -> list[Any]:
+    """Generate a sound effect or ambience (not speech) from a text description, in stereo.
+
+    Args:
+        prompt: The sound, in English, e.g. "heavy rain on a tin roof with distant thunder".
+        duration: Length in seconds.
+        model: One of: <SOUND_MODELS>. Leave it out for the default.
+        seed: Repeat a sound you got before; the result contains the seed that was used.
+        negative_prompt: What to avoid, e.g. "music, voices".
+        format: mp3, opus, aac, flac or wav.
+        include_audio: Return the audio inline as base64 in addition to the download URL.
+        options: {"steps": more is slower and can sound better, "cfg_scale": how closely to follow the prompt}.
+    """
+    req = SoundRequest(prompt=prompt, model=model, duration=duration, seed=seed, negative_prompt=negative_prompt,
+                       response_format=format, options=options)  # type: ignore[arg-type]
+    return await _result(service, req, include_audio)
+
+
+@mcp.tool()
+async def batch_generate_sound_effects(items: list[dict], format: str = "mp3",
+                                       include_audio: bool = False) -> list[Any]:
+    """Generate many sound effects in one call. Returns a download URL per item, in the order of the items.
+
+    Args:
+        items: List of objects with keys: prompt (required), and optionally id, duration, model, seed,
+            negative_prompt, options (see generate_sound_effect).
+        format: Audio format for all items.
+        include_audio: Also return every clip inline as base64 (can be large).
+    """
+    keys = ("prompt", "duration", "model", "seed", "negative_prompt", "options")
+    reqs = [SoundRequest(response_format=format, **{k: it[k] for k in keys if it.get(k) is not None})  # type: ignore[arg-type]
+            for it in items]
+    return _batch_result(items, await service.sound_batch(reqs), include_audio)
+
+
+@mcp.tool()
 async def list_models(language: str | None = None) -> str:
-    """List TTS models (engines) with description, license, supported languages and capabilities
+    """List models (`type`: speech or sound) with description, license, supported languages and capabilities
     (voice_clone, instructions, loaded, default_voice).
 
     Args:

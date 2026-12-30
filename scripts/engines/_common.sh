@@ -10,6 +10,8 @@ set -euo pipefail
 : "${SRC_DIR:=/opt/src}"
 : "${TORCH_INDEX:=https://download.pytorch.org/whl/cu128}"
 : "${TORCH_VERSION:=2.8.0}"
+# uv override: triton (~156 MB) is only used by torch.compile, which these engines do not call.
+NO_TRITON='triton ; sys_platform == "never"'
 export UV_LINK_MODE="${UV_LINK_MODE:-copy}"
 
 log() { echo "[$(date +%H:%M:%S)] $*"; }

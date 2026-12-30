@@ -1,14 +1,14 @@
 """Engines that run in isolated Python environments as local HTTP worker processes.
 
-Each extra engine (Chatterbox, IndexTTS-2, CosyVoice 3, F5-TTS, Piper) pins its own
-torch / transformers versions, so it lives in /opt/envs/<env> and is started on demand.
-A small manager keeps at most MAX_ACTIVE_WORKERS GPU workers alive (LRU eviction) and
-stops workers that have been idle for WORKER_IDLE_SECONDS to free VRAM.
+Engines pin their own torch / transformers versions, so each runs in its own environment and is
+started on demand. WorkerManager queues requests, lets models take turns on the GPU, and moves
+them to system memory in between.
 """
 from __future__ import annotations
 
 import asyncio
 import base64
+import collections
 import hashlib
 import json
 import logging
@@ -37,7 +37,11 @@ class WorkerSpec:
     clone: bool
     cwd: str | None = None              # source checkout name under /data/src or /opt/src
     chunk_chars: int | None = None   # split long text before sending (engine has no own splitter)
-    openai_voices: dict | None = None
+    default_voice: str | None = None
+    kind: str = "speech"             # speech | sound
+    max_seconds: float = 0           # sound engines: longest clip
+    gpu_gb: float = 0                # model size on the GPU, until a first run has measured it
+    batches: bool = False            # synth_batch runs items together: send waiting requests in one call
     description: str = ""
     languages: tuple[str, ...] = ()
     license: str = ""
@@ -46,34 +50,54 @@ class WorkerSpec:
 
 
 SPECS: dict[str, WorkerSpec] = {
+    "qwen3": WorkerSpec(
+        "qwen3", "core", "qwen3_worker.py", gpu=True, clone=True, chunk_chars=settings.max_chunk_chars,
+        default_voice=settings.qwen_default_speaker,
+        description="Qwen3-TTS 12Hz: 9 built-in speakers, style instructions, 3-second voice cloning",
+        languages=("zh", "en", "ja", "ko", "de", "fr", "ru", "pt", "es", "it"), license="Apache-2.0",
+        instructions=True, gpu_gb=4.2, batches=True),
+    "kokoro": WorkerSpec(
+        "kokoro", "core", "kokoro_worker.py", gpu=True, clone=False, default_voice=settings.kokoro_default_voice,
+        description="Kokoro-82M: very fast preset voices; language follows the voice prefix",
+        languages=("en-GB", "en-US", "es", "fr", "hi", "it", "ja", "pt-BR", "zh"), license="Apache-2.0", gpu_gb=0.4),
     "chatterbox": WorkerSpec(
         "chatterbox", "chatterbox", "chatterbox_worker.py", gpu=True, clone=True, chunk_chars=280,
         description="Resemble AI Chatterbox (multilingual, 23 languages), zero-shot clone, emotion exaggeration",
         languages=("ar", "da", "de", "el", "en", "es", "fi", "fr", "he", "hi", "it", "ja", "ko", "ms", "nl", "no",
-                   "pl", "pt", "ru", "sv", "sw", "tr", "zh"), license="MIT"),
+                   "pl", "pt", "ru", "sv", "sw", "tr", "zh"), license="MIT", gpu_gb=3.3),
     "indextts2": WorkerSpec(
         "indextts2", "indextts", "indextts_worker.py", gpu=True, clone=True, cwd="index-tts",
         description="IndexTTS-2 (zh/en), zero-shot clone with emotion control",
-        languages=("zh", "en"), license="bilibili Model Use License", instructions=True),
+        languages=("zh", "en"), license="bilibili Model Use License", instructions=True,
+        gpu_gb=6.8),
     "cosyvoice3": WorkerSpec(
         "cosyvoice3", "cosyvoice", "cosyvoice_worker.py", gpu=True, clone=True, cwd="CosyVoice",
         description="Fun-CosyVoice3-0.5B, multilingual + Chinese dialects (Cantonese, Sichuanese, ...), "
                     "zero-shot / cross-lingual clone, instructions",
         languages=("zh", "en", "ja", "ko", "de", "es", "fr", "it", "ru", "yue"), license="Apache-2.0",
-        instructions=True),
+        instructions=True, gpu_gb=3.5),
     "f5": WorkerSpec(
         "f5", "f5", "f5_worker.py", gpu=True, clone=True,
         description="F5-TTS v1 Base (en/zh), flow-matching zero-shot clone (CC-BY-NC weights)",
-        languages=("en", "zh"), license="code MIT, weights CC-BY-NC-4.0"),
+        languages=("en", "zh"), license="code MIT, weights CC-BY-NC-4.0", gpu_gb=0.8),
     "breezyvoice": WorkerSpec(
         "breezyvoice", "breezyvoice", "breezyvoice_worker.py", gpu=True, clone=True, cwd="BreezyVoice",
         description="BreezyVoice (MediaTek Research Breeze TTS), Taiwanese Mandarin zero-shot clone, "
                     "bopomofo overrides like 好[:ㄏㄠ3]",
-        languages=("zh-TW", "en"), license="Apache-2.0"),
+        languages=("zh-TW", "en"), license="Apache-2.0", gpu_gb=1.9),
     "piper": WorkerSpec(
         "piper", "piper", "piper_worker.py", gpu=False, clone=False,
         description="Piper (ONNX, CPU), many lightweight voices; language follows the voice",
         license="GPL-3.0 (voices vary)", dynamic_languages=True),
+    "stable-audio-3-sfx": WorkerSpec(
+        "stable-audio-3-sfx", "stableaudio", "stableaudio_worker.py", gpu=True, clone=False, kind="sound",
+        max_seconds=120, description="Stable Audio 3 Small-SFX: sound effects from a text prompt, 44.1 kHz stereo",
+        languages=("en",), license="Stability AI Community License"),
+    "stable-audio-open": WorkerSpec(
+        "stable-audio-open", "stableaudio", "stableaudio_worker.py", gpu=True, clone=False, kind="sound",
+        max_seconds=47, description="Stable Audio Open 1.0: sound effects and short music loops from a text "
+                                    "prompt, 44.1 kHz stereo",
+        languages=("en",), license="Stability AI Community License"),
 }
 
 
@@ -91,17 +115,21 @@ def env_python(spec: WorkerSpec) -> Path:
 
 
 def installed(name: str) -> bool:
-    from ..manager import env_dir
+    from ..manager import is_installed
 
-    return name in SPECS and env_dir(SPECS[name].env) is not None
+    return name in SPECS and is_installed(name)
 
 
 def worker_env(spec: WorkerSpec) -> dict:
     """Process env + cwd for running a worker script."""
-    from ..manager import src_dir
+    from ..manager import CATALOG, src_dir
 
     env = {**os.environ, "PYTHONPATH": str(settings.workers_dir), "WORKER_DATA_DIR": str(settings.data_dir),
-           "VIRTUAL_ENV": ""}
+           "VIRTUAL_ENV": "", "WORKER_ENGINE": spec.name}
+    if not CATALOG[spec.name].gated:   # third-party code gets the Hugging Face token only when it needs it
+        env.pop("HF_TOKEN", None)
+    if spec.name == "qwen3":
+        env["QWEN_MODELS"] = json.dumps(settings.qwen_model_ids())
     cwd = str(settings.workers_dir)
     if spec.cwd:
         src = src_dir(spec.cwd)
@@ -110,57 +138,220 @@ def worker_env(spec: WorkerSpec) -> dict:
     return {"env": env, "cwd": cwd}
 
 
+class BusyError(RuntimeError):
+    """The server cannot take or finish this request now; the client should retry (HTTP 503)."""
+
+
+@dataclass
+class _Job:
+    items: list[dict]
+    future: asyncio.Future
+    queued: float
+
+
+def _meminfo_available() -> int:
+    """Free system memory in bytes, respecting a container memory limit."""
+    free = 1 << 62
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                free = int(line.split()[1]) * 1024
+        limit = Path("/sys/fs/cgroup/memory.max").read_text().strip()
+        if limit != "max":
+            free = min(free, int(limit) - int(Path("/sys/fs/cgroup/memory.current").read_text()))
+    except (OSError, ValueError):
+        pass
+    return free
+
+
+async def gpu_memory() -> tuple[int, int, str] | None:
+    """(free bytes, total bytes, name) of the first GPU. Other programs share it, so ask the driver."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "nvidia-smi", "--query-gpu=memory.free,memory.total,name", "--format=csv,noheader,nounits",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        out, _ = await proc.communicate()
+        free, total, name = out.decode().splitlines()[0].split(", ", 2)
+        return int(free) << 20, int(total) << 20, name
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 class WorkerManager:
+    """Queue in front of the workers, so models take turns on a GPU shared with other programs.
+
+    Each worker is in one of three places: on the GPU, parked in system memory, or not running.
+    At most MAX_ACTIVE_WORKERS engines are on the GPU. Requests queue per engine, and once its queue
+    is empty the engine leaves the GPU (GPU_IDLE_SECONDS delays that). A request, or a batch, is one
+    job and is never interrupted. The engine on the GPU goes first for up to TURN seconds; after
+    that, the engine whose request has waited longest does. CPU workers skip the GPU rules.
+    """
+
+    TURN = 30.0
+    MIN_FREE_RAM = 4 << 30       # never park a model if that leaves less system memory than this
+    GPU_HEADROOM = 1 << 30       # room to generate, on top of the model itself
+
     def __init__(self) -> None:
         self.workers: dict[str, "WorkerProcessEngine"] = {}
-        self._lock = asyncio.Lock()
-        self._task: asyncio.Task | None = None
+        self._pending: dict[str, collections.deque[_Job]] = {}
+        self._busy: set[str] = set()              # engines with a call in progress
+        self._lock = asyncio.Lock()               # one start / stop / park / unpark at a time
+        self._tasks: set[asyncio.Task] = set()
 
     def register(self, w: "WorkerProcessEngine") -> None:
         self.workers[w.name] = w
-        if self._task is None:
-            self._task = asyncio.create_task(self._idle_loop())
+        self._pending[w.name] = collections.deque()
+        if not self._tasks:
+            self._spawn(self._idle_loop())
 
-    async def acquire(self, w: "WorkerProcessEngine") -> None:
-        async with self._lock:
-            w.last_used = time.time()
-            if w.running:
+    def _spawn(self, coro) -> None:
+        t = asyncio.create_task(coro)
+        self._tasks.add(t)
+        t.add_done_callback(self._tasks.discard)
+
+    # ------------------------------------------------------------- queue
+    async def submit(self, w: "WorkerProcessEngine", items: list[dict]) -> list[dict]:
+        """Queue items and wait for their results. No items: just load the engine."""
+        if sum(map(len, self._pending.values())) >= settings.max_queue:
+            raise BusyError("too many requests are waiting; try again later")
+        job = _Job(items, asyncio.get_running_loop().create_future(), time.monotonic())
+        self._pending[w.name].append(job)
+        self._pump()
+        return await job.future
+
+    def _next(self) -> "WorkerProcessEngine | None":
+        ready = [w for n, w in self.workers.items() if self._pending[n] and n not in self._busy]
+        for w in ready:
+            if not w.spec.gpu:
+                return w
+        if not ready or sum(self.workers[n].spec.gpu for n in self._busy) >= settings.max_active_workers:
+            return None
+        waiting = lambda w: self._pending[w.name][0].queued  # noqa: E731
+        oldest = min(ready, key=waiting)
+        loaded = [w for w in ready if w.on_gpu and time.monotonic() - w.turn_started < self.TURN]
+        return min(loaded or [oldest], key=waiting)
+
+    def _pump(self) -> None:
+        while (w := self._next()) is not None:
+            self._busy.add(w.name)
+            self._spawn(self._run(w))
+
+    async def _run(self, w: "WorkerProcessEngine") -> None:
+        jobs: list[_Job] = []
+        try:
+            if w.spec.batches:  # let requests that arrive together share one call
+                await asyncio.sleep(settings.batch_wait_ms / 1000)
+            queue = self._pending[w.name]
+            n = 0
+            while queue and (not jobs or w.spec.batches and n + len(queue[0].items) <= settings.max_batch_items):
+                job = queue.popleft()
+                if not job.future.done():  # the caller may have given up
+                    jobs.append(job)
+                    n += len(job.items)
+            if not jobs:
                 return
+            await self._make_ready(w)
+            results = await w.call([it for job in jobs for it in job.items]) if n else []
+            at = 0
+            for job in jobs:
+                part, at = results[at:at + len(job.items)], at + len(job.items)
+                if not job.future.done():
+                    job.future.set_result(part)
+        except Exception as e:  # noqa: BLE001
+            for job in jobs:
+                if not job.future.done():
+                    job.future.set_exception(e)
+        finally:
+            w.last_used = time.time()
+            try:
+                if not self._pending[w.name] and settings.gpu_idle_seconds == 0:
+                    async with self._lock:
+                        await self._leave_gpu(w)
+            finally:
+                self._busy.discard(w.name)
+                self._pump()
+
+    # ------------------------------------------------------------- placement
+    async def _make_ready(self, w: "WorkerProcessEngine") -> None:
+        if w.running and (w.on_gpu or not w.spec.gpu):  # w is busy, so nothing moves it meanwhile
+            return
+        async with self._lock:
             if w.spec.gpu:
-                while True:
-                    active = [x for x in self.workers.values() if x.running and x.spec.gpu and x is not w]
-                    if len(active) < settings.max_active_workers:
-                        break
-                    idle = [x for x in active if x.inflight == 0]
-                    if not idle:
-                        log.warning("all %d GPU workers busy; starting %s anyway", len(active), w.name)
-                        break
-                    victim = min(idle, key=lambda x: x.last_used)
-                    log.info("evicting worker %s to make room for %s", victim.name, w.name)
-                    await victim.stop()
-            await w.start()
+                while len(others := [x for x in self.workers.values() if x.on_gpu and x is not w]) \
+                        >= settings.max_active_workers:
+                    await self._leave_gpu(min((x for x in others if x.name not in self._busy),
+                                              key=lambda x: x.last_used))
+                await self._wait_for_gpu(w)
+            if w.running:
+                try:
+                    await w.unpark()
+                except Exception as e:  # half on the GPU: start clean next time
+                    await w.stop()
+                    raise BusyError(f"could not move {w.name} back to the GPU; try again later") from e
+            else:
+                await w.start()
+            w.turn_started = time.monotonic()
+
+    async def _wait_for_gpu(self, w: "WorkerProcessEngine") -> None:
+        """Other programs use this GPU too: wait a while for room instead of failing halfway."""
+        deadline = time.monotonic() + settings.gpu_wait_seconds
+        need = w.gpu_bytes + self.GPU_HEADROOM
+        while (mem := await gpu_memory()) and mem[0] < need:
+            if time.monotonic() > deadline:
+                raise BusyError(f"the GPU is busy: {w.name} needs about {need / 1e9:.1f} GB, "
+                                f"{mem[0] / 1e9:.1f} GB is free")
+            await asyncio.sleep(1)
+
+    async def _leave_gpu(self, w: "WorkerProcessEngine") -> None:
+        if not w.running or not w.on_gpu:
+            return
+        need = w.gpu_bytes + self.MIN_FREE_RAM
+        while _meminfo_available() < need:
+            parked = [x for x in self.workers.values() if x.running and x.spec.gpu and not x.on_gpu]
+            if not parked:
+                log.info("not enough system memory to park %s; stopping it", w.name)
+                return await w.stop()
+            await min(parked, key=lambda x: x.last_used).stop()
+        try:
+            await w.park()
+        except Exception as e:  # noqa: BLE001
+            log.warning("could not park %s (%s); stopping it", w.name, e)
+            await w.stop()
 
     async def _idle_loop(self) -> None:
         while True:
-            await asyncio.sleep(30)
-            if settings.worker_idle_seconds <= 0:
-                continue
-            now = time.time()
+            await asyncio.sleep(5)
             for w in list(self.workers.values()):
-                if w.running and w.inflight == 0 and w.name not in settings.preload_engines \
-                        and now - w.last_used > settings.worker_idle_seconds:
-                    async with self._lock:
-                        if w.inflight == 0:
-                            log.info("stopping idle worker %s", w.name)
-                            await w.stop()
+                try:
+                    await self._check_idle(w)
+                except Exception:  # noqa: BLE001
+                    log.exception("idle check of %s failed", w.name)
+
+    async def _check_idle(self, w: "WorkerProcessEngine") -> None:
+        async with self._lock:
+            idle = time.time() - w.last_used
+            if not w.running or w.name in self._busy or self._pending[w.name]:
+                return
+            if 0 < settings.worker_idle_seconds < idle and w.name not in settings.preload_engines:
+                log.info("stopping idle worker %s", w.name)
+                await w.stop()
+            elif w.on_gpu and 0 <= settings.gpu_idle_seconds < idle:
+                await self._leave_gpu(w)
+
+    async def stop(self, w: "WorkerProcessEngine") -> None:
+        """Stop it now, even if that fails a running request."""
+        async with self._lock:
+            await w.stop()
 
     async def stop_if_idle(self, w: "WorkerProcessEngine") -> None:
-        """Free the GPU now, unless a request is running (then the idle loop stops it later)."""
+        """Free its memory now, unless a request is running (then the idle loop stops it later)."""
         async with self._lock:
-            if w.running and w.inflight == 0:
+            if w.running and w.name not in self._busy:
                 await w.stop()
 
     async def shutdown(self) -> None:
+        for t in list(self._tasks):
+            t.cancel()
         for w in self.workers.values():
             await w.stop()
 
@@ -179,10 +370,13 @@ class WorkerProcessEngine(Engine):
         self.supports_instructions = self.spec.instructions
         self.dynamic_languages = self.spec.dynamic_languages
         self.uses_gpu = self.spec.gpu
+        self.kind = self.spec.kind
         self.port = port
         self.proc: asyncio.subprocess.Process | None = None
-        self.inflight = 0
+        self._on_gpu = False
+        self.gpu_bytes = int(self.spec.gpu_gb * 1e9)   # size of the model on the GPU, updated by every call
         self.last_used = 0.0
+        self.turn_started = 0.0     # when it last came to the GPU
         self._voices: list[VoiceInfo] | None = None
         self._client = httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=None)
         manager.register(self)
@@ -197,6 +391,10 @@ class WorkerProcessEngine(Engine):
     @property
     def running(self) -> bool:
         return self.proc is not None and self.proc.returncode is None
+
+    @property
+    def on_gpu(self) -> bool:
+        return self._on_gpu and self.running    # a crashed worker holds nothing
 
     async def start(self) -> None:
         py = env_python(self.spec)
@@ -217,6 +415,7 @@ class WorkerProcessEngine(Engine):
             try:
                 r = await self._client.get("/health", timeout=2)
                 if r.status_code == 200:
+                    self._on_gpu = self.spec.gpu
                     log.info("worker %s ready", self.name)
                     return
             except httpx.HTTPError:
@@ -225,20 +424,34 @@ class WorkerProcessEngine(Engine):
         await self.stop()
         raise RuntimeError(f"worker {self.name} did not become ready in {settings.worker_start_timeout}s")
 
+    async def park(self) -> None:
+        t0 = time.time()
+        self._on_gpu = False      # first, so that a request arriving now waits for it to come back
+        r = await self._client.post("/park")
+        r.raise_for_status()
+        log.info("%s left the GPU in %.1fs (%.1f GB still held)", self.name, time.time() - t0,
+                 r.json()["gpu_bytes"] / 1e9)
+
+    async def unpark(self) -> None:
+        t0 = time.time()
+        (await self._client.post("/unpark")).raise_for_status()
+        self._on_gpu = True
+        log.info("%s back on the GPU in %.1fs", self.name, time.time() - t0)
+
     async def stop(self) -> None:
-        if self.proc is None:
+        self._on_gpu = False
+        proc, self.proc = self.proc, None
+        if proc is None or proc.returncode is not None:
             return
-        if self.proc.returncode is None:
-            self.proc.terminate()
-            try:
-                await asyncio.wait_for(self.proc.wait(), 20)
-            except asyncio.TimeoutError:
-                self.proc.kill()
-                await self.proc.wait()
-        self.proc = None
+        proc.terminate()
+        try:
+            await asyncio.wait_for(proc.wait(), 20)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
 
     async def load(self) -> None:
-        await manager.acquire(self)
+        await manager.submit(self, [])
 
     # ------------------------------------------------------------------ helpers
     def _ref_path(self, req: SynthRequest) -> str | None:
@@ -248,7 +461,9 @@ class WorkerProcessEngine(Engine):
         d = settings.data_dir / "tmp" / "refs"
         d.mkdir(parents=True, exist_ok=True)
         p = d / (hashlib.sha1(key.encode()).hexdigest() + ".wav")
-        if not p.exists():
+        if p.exists():
+            p.touch()     # still in use: cleanup_loop deletes clips by age
+        else:
             wav, sr = req.ref_audio
             tmp = p.with_suffix(".tmp.wav")
             sf.write(tmp, wav, sr, subtype="PCM_16")
@@ -263,26 +478,33 @@ class WorkerProcessEngine(Engine):
             raise ValueError("empty input text")
         base = {"voice": req.voice, "language": req.language, "instructions": req.instructions,
                 "speed": req.speed or 1.0, "ref_audio": self._ref_path(req), "ref_text": req.ref_text,
-                "options": req.options or {}}
+                "voice_design": req.voice_design, "options": req.options or {}}
         return [{**base, "text": t} for t in texts]
 
-    async def _post(self, items: list[dict]) -> list[dict]:
-        await manager.acquire(self)
-        self.inflight += 1
+    async def call(self, items: list[dict]) -> list[dict]:
+        """One round-trip to the running worker. Only the manager calls this."""
         try:
             r = await self._client.post("/synthesize", json={"items": items})
-        finally:
-            self.inflight -= 1
-            self.last_used = time.time()
+        except httpx.HTTPError as e:
+            raise RuntimeError(f"the {self.name} worker stopped while handling the request (see container logs)") from e
         if r.status_code != 200:
             raise RuntimeError(f"{self.name} worker error: {r.text[:500]}")
-        return r.json()["results"]
+        body = r.json()
+        self.gpu_bytes = body.get("gpu_bytes") or self.gpu_bytes
+        return body["results"]
 
     @staticmethod
     def _decode(res: dict) -> tuple[np.ndarray, int, bool]:
         if not res.get("ok"):
+            kind, _, msg = res.get("error", "worker failed").partition(": ")
+            if kind == "ValueError":
+                raise ValueError(msg)
+            if kind == "OutOfMemoryError":
+                raise BusyError("the GPU ran out of memory; other programs may be using it. Try again later")
             raise RuntimeError(res.get("error", "worker failed"))
         wav = np.frombuffer(base64.b64decode(res["audio"]), dtype="<f4").astype(np.float32)
+        if res.get("channels", 1) > 1:
+            wav = wav.reshape(-1, res["channels"])
         return wav, int(res["sr"]), bool(res.get("speed_applied"))
 
     async def _assemble(self, req: SynthRequest, results: list[dict]) -> SynthResult:
@@ -296,7 +518,7 @@ class WorkerProcessEngine(Engine):
     # ------------------------------------------------------------------ Engine API
     async def synthesize(self, req: SynthRequest) -> SynthResult:
         items = self._items(req)
-        return await self._assemble(req, await self._post(items))
+        return await self._assemble(req, await manager.submit(self, items))
 
     async def synthesize_many(self, reqs: list[SynthRequest]) -> list[SynthResult | Exception]:
         # One round-trip for the whole batch; the worker may batch natively.
@@ -312,7 +534,7 @@ class WorkerProcessEngine(Engine):
                 out[i] = e
         if flat:
             try:
-                results = await self._post(flat)
+                results = await manager.submit(self, flat)
                 for i, a, b in spans:
                     try:
                         out[i] = await self._assemble(reqs[i], results[a:b])
@@ -324,7 +546,7 @@ class WorkerProcessEngine(Engine):
         return out  # type: ignore[return-value]
 
     def default_voice(self) -> str | None:
-        return None
+        return self.spec.default_voice
 
     async def list_voices(self) -> list[VoiceInfo]:
         """Voice lists come from `<worker> --list-voices`, which does not load any model."""

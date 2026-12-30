@@ -9,19 +9,23 @@ services:
     ports:
       - "${CHORUS_PORT:-8555}:8000"             # host port 8555 -> container 8000
     environment:
-      ENGINES: ${ENGINES:-qwen3,kokoro,edge,chatterbox,indextts2,cosyvoice3,f5,piper,breezyvoice}
+      ENGINES: ${ENGINES:-qwen3,kokoro,edge,chatterbox,indextts2,cosyvoice3,f5,piper,breezyvoice,stable-audio-3-sfx,stable-audio-open}
       DEFAULT_ENGINE: ${DEFAULT_ENGINE:-qwen3}
       QWEN_MODEL_SIZE: ${QWEN_MODEL_SIZE:-1.7B}          # or 0.6B for less VRAM
       QWEN_ENABLE_DESIGN: ${QWEN_ENABLE_DESIGN:-false}   # true loads the 1.7B VoiceDesign model too
-      PRELOAD_ENGINES: ${PRELOAD_ENGINES:-qwen3,kokoro,edge}  # the rest load on first use
-      MAX_ACTIVE_WORKERS: ${MAX_ACTIVE_WORKERS:-1}       # GPU worker engines kept loaded (raise on 24 GB+ GPUs)
-      WORKER_IDLE_SECONDS: ${WORKER_IDLE_SECONDS:-900}
+      PRELOAD_ENGINES: ${PRELOAD_ENGINES:-}              # engines to load into system memory at startup and keep there
+      MAX_ACTIVE_WORKERS: ${MAX_ACTIVE_WORKERS:-1}       # engines on the GPU at once (raise on 24 GB+ GPUs)
+      GPU_IDLE_SECONDS: ${GPU_IDLE_SECONDS:-0}           # how long an idle engine keeps the GPU; -1: until another needs it
+      GPU_WAIT_SECONDS: ${GPU_WAIT_SECONDS:-60}          # wait this long for other programs to free the GPU
+      WORKER_IDLE_SECONDS: ${WORKER_IDLE_SECONDS:-900}   # then an idle engine leaves system memory too
+      MAX_QUEUE: ${MAX_QUEUE:-100}                       # requests that may wait; more get "busy, try again"
       MAX_BATCH_SIZE: ${MAX_BATCH_SIZE:-8}
       BATCH_WAIT_MS: ${BATCH_WAIT_MS:-30}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:${CHORUS_PORT:-8555}}  # how clients reach the server (file links)
       API_KEY: ${API_KEY:-}                              # set to require Bearer auth on /v1, /admin and /mcp
       ADMIN_ENABLED: ${ADMIN_ENABLED:-true}              # false makes /ui read-only (no installs/downloads)
       ACCEPT_LICENSES: ${ACCEPT_LICENSES:-}              # pre-accept, e.g. "f5,indextts2,piper" or "all"
+      HF_TOKEN: ${HF_TOKEN:-}                            # Hugging Face read token for gated models; a token set in /ui wins
       HF_DOWNLOAD_WORKERS: ${HF_DOWNLOAD_WORKERS:-8}     # files fetched at once per Hugging Face repo
       HF_XET_HIGH_PERFORMANCE: ${HF_XET_HIGH_PERFORMANCE:-1}  # parallel chunk downloads (more CPU/RAM); 0 to turn off
     volumes:
