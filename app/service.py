@@ -80,13 +80,11 @@ class TTSService:
             raise RuntimeError("No engines enabled; set ENGINES")
         if settings.default_engine not in self.engines:
             settings.default_engine = next(iter(self.engines))
-        from .manager import consent_given
-
         for name, eng in self.engines.items():
             if name not in settings.preload_engines:
                 continue
-            if getattr(eng, "installed", True) is False or not consent_given(name):
-                log.warning("not preloading %s: not installed or license not accepted", name)
+            if reason := self.unavailable(name):
+                log.warning("not preloading: %s", reason)
                 continue
             t0 = time.time()
             await eng.load()
@@ -98,9 +96,28 @@ class TTSService:
 
     # ------------------------------------------------------------- routing
     def _engine(self, name: str) -> Engine:
-        if name not in self.engines:
-            raise UserError(f"engine '{name}' is not enabled (enabled: {list(self.engines)})")
+        if reason := self.unavailable(name):
+            raise UserError(reason)
         return self.engines[name]
+
+    def unavailable(self, name: str) -> str | None:
+        """Why an engine cannot be used right now, or None when it is ready to take requests."""
+        from .manager import consent_given, manager
+
+        if name not in self.engines:
+            return f"engine '{name}' is not enabled (enabled: {self.available()})"
+        if name in manager.disabled:
+            return f"engine '{name}' is disabled. Enable it in /ui or POST /admin/engines/{name}/enabled"
+        if getattr(self.engines[name], "installed", True) is False:
+            return f"engine '{name}' is not installed. Install it from /ui or POST /admin/engines/{name}/setup"
+        if not consent_given(name):
+            return (f"engine '{name}' requires accepting its license first: open /ui, or "
+                    f"POST /admin/engines/{name}/consent, or set ACCEPT_LICENSES={name}")
+        return None
+
+    def available(self) -> list[str]:
+        """Engines exposed through the REST API and MCP."""
+        return [n for n in self.engines if self.unavailable(n) is None]
 
     def route(self, req: SpeechRequest) -> str:
         model = (req.model or "").strip().lower()
@@ -108,7 +125,7 @@ class TTSService:
             return MODEL_ALIASES[model]
         if model not in OPENAI_MODELS:
             raise UserError(f"unknown model '{req.model}'. Use tts-1 or one of "
-                            f"{[PUBLIC_MODEL_NAMES[e] for e in self.engines]}")
+                            f"{[PUBLIC_MODEL_NAMES[e] for e in self.available()]}")
         # OpenAI generic model name: infer engine from the request.
         voice = (req.voice or "").strip()
         if req.reference_audio or req.voice_design or self._stored_voice_name(voice):
@@ -134,15 +151,7 @@ class TTSService:
         if len(text) > settings.max_input_chars:
             raise UserError(f"input longer than {settings.max_input_chars} characters")
         engine = self.route(req)
-        eng = self._engine(engine)
-        if getattr(eng, "installed", True) is False:
-            raise UserError(f"engine '{engine}' is not installed. Install it from /ui "
-                            f"or POST /admin/engines/{engine}/install")
-        from .manager import consent_given
-
-        if not consent_given(engine):
-            raise UserError(f"engine '{engine}' requires accepting its license first: open /ui, or "
-                            f"POST /admin/engines/{engine}/consent, or set ACCEPT_LICENSES={engine}")
+        self._engine(engine)
         sreq = SynthRequest(text=text, voice=req.voice, language=req.language,
                             instructions=req.instructions, speed=req.speed,
                             voice_design=req.voice_design, options=req.options)
@@ -238,7 +247,7 @@ class TTSService:
         out = [{"id": m, "object": "model", "owned_by": "chorus-tts", "alias_for": PUBLIC_MODEL_NAMES[
             settings.default_engine], "description": "OpenAI-compatible alias for DEFAULT_ENGINE "
             "(the voice can also select the engine)"} for m in ("tts-1", "tts-1-hd", "gpt-4o-mini-tts")]
-        out += list(await asyncio.gather(*(self.describe_model(e) for e in self.engines)))
+        out += list(await asyncio.gather(*(self.describe_model(e) for e in self.available())))
         return out
 
     def resolve_model_id(self, model_id: str) -> str:
@@ -264,9 +273,9 @@ class TTSService:
                 out.append(VoiceInfo(id=meta["name"], engine="qwen3", name=meta["name"],
                                      language=meta.get("language"), description=meta.get("description"),
                                      cloned=True).as_dict())
-        for name, eng in self.engines.items():
+        for name in self.available():
             if engine in (None, name):
-                out.extend(v.as_dict() for v in await eng.list_voices())
+                out.extend(v.as_dict() for v in await self.engines[name].list_voices())
         return out
 
     async def create_voice(self, name: str, audio: bytes, ref_text: str | None, language: str | None,
@@ -314,7 +323,7 @@ class TTSService:
             await asyncio.sleep(600)
 
     def health(self) -> dict:
-        info: dict = {"status": "ok", "engines": list(self.engines), "default_engine": settings.default_engine}
+        info: dict = {"status": "ok", "engines": self.available(), "default_engine": settings.default_engine}
         try:
             import torch
             if torch.cuda.is_available():

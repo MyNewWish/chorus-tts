@@ -33,6 +33,7 @@ XET_CACHE = HF_HUB.parent / "xet"  # hf_xet stages chunks here before writing th
 MODELS_DIR = settings.data_dir / "models"
 CONSENT_FILE = settings.data_dir / "consent.json"
 VERIFY_FILE = settings.data_dir / "verify.json"
+DISABLED_FILE = settings.data_dir / "disabled.json"  # engines switched off in /ui
 
 
 # --------------------------------------------------------------------------- catalog
@@ -66,6 +67,7 @@ class EngineEntry:
     licenses: tuple[License, ...] = ()
     weights: tuple[Weights, ...] = ()
     weights_note: str = ""
+    extras: tuple[str, ...] = ()          # other downloads, relative to /data; deleted on uninstall
     notice: str = ""                      # shown in the UI, no consent needed
     sample: str = "Hello! This is a quick voice check from chorus TTS."
 
@@ -102,7 +104,7 @@ CATALOG: dict[str, EngineEntry] = {e.name: e for e in [
                 ),
                 weights=(Weights("IndexTeam/IndexTTS-2", local_dir="IndexTTS-2"),),
                 weights_note="Auxiliary models (MaskGCT codec, w2v-BERT 2.0, CAMPPlus, BigVGAN) download on "
-                             "first Verify."),
+                             "first use."),
     EngineEntry("cosyvoice3", "worker", "Fun-CosyVoice3 0.5B", env="cosyvoice", src="CosyVoice",
                 licenses=(License("Apache-2.0", "https://huggingface.co/FunAudioLLM/Fun-CosyVoice3-0.5B-2512"),),
                 weights=(Weights("FunAudioLLM/Fun-CosyVoice3-0.5B-2512", local_dir="Fun-CosyVoice3-0.5B-2512"),)),
@@ -111,17 +113,19 @@ CATALOG: dict[str, EngineEntry] = {e.name: e for e in [
                                   summary="Pretrained weights are non-commercial (trained on the Emilia dataset)."),),
                 weights=(Weights("SWivid/F5-TTS", allow_patterns=("F5TTS_v1_Base/*",)),
                          Weights("charactr/vocos-mel-24khz")),
-                weights_note="Without a reference transcript, F5 also downloads a Whisper model for ASR."),
+                weights_note="Without a reference transcript, F5 also downloads a Whisper model for ASR.",
+                extras=("hf/hub/models--openai--whisper-large-v3-turbo",)),
     EngineEntry("breezyvoice", "worker", "BreezyVoice (MediaTek Breeze TTS)", env="breezyvoice", src="BreezyVoice",
                 licenses=(License("Apache-2.0", "https://huggingface.co/MediaTek-Research/BreezyVoice"),),
                 weights=(Weights("MediaTek-Research/BreezyVoice-300M"),),
-                weights_note="The G2PW polyphone model and whisper-base (ASR fallback) download on first Verify.",
+                weights_note="The G2PW polyphone model and whisper-base (ASR fallback) download on first use.",
+                extras=("hf/hub/models--openai--whisper-base",),
                 sample="今天天氣真好，我們一起去台北一零一看看吧。"),
     EngineEntry("piper", "worker", "Piper", env="piper",
                 licenses=(License("GPL-3.0 (engine)", "https://github.com/OHF-Voice/piper1-gpl", consent=True,
                                   summary="The Piper engine is GPL-3.0. Each voice has its own dataset license "
                                           "(see its model card in rhasspy/piper-voices)."),),
-                weights_note="Voices download on demand (the default voice on first Verify)."),
+                weights_note="Voices download on demand (the default voice on first use).", extras=("piper",)),
 ]}
 
 
@@ -238,6 +242,16 @@ class EngineManager:
             self.verify_results: dict[str, dict] = json.loads(VERIFY_FILE.read_text("utf-8"))
         except Exception:  # noqa: BLE001
             self.verify_results = {}
+        try:
+            self.disabled: set[str] = set(json.loads(DISABLED_FILE.read_text("utf-8")))
+        except Exception:  # noqa: BLE001
+            self.disabled = set()
+
+    def set_enabled(self, name: str, enabled: bool) -> None:
+        """Show or hide an engine in the REST API and MCP. `ENGINES` stays the outer limit."""
+        disabled = self.disabled - {name} if enabled else self.disabled | {name}
+        DISABLED_FILE.write_text(json.dumps(sorted(disabled)), "utf-8")
+        self.disabled = disabled
 
     def _set_verify(self, name: str, res: dict | None) -> None:
         if res is None:
@@ -257,7 +271,7 @@ class EngineManager:
             p = w.path()
             marker = MODELS_DIR / ".complete" / (w.repo.replace("/", "--") + ".json")
             size = _du(p)
-            if marker.exists() or (size > 0 and _cache_complete(p)):
+            if size > 0 and (marker.exists() or _cache_complete(p)):
                 state = "complete"
             else:
                 state = "present" if size > 0 else "missing"
@@ -285,7 +299,8 @@ class EngineManager:
         job = self.active.get(name)
         return {
             "name": name, "title": e.title, "kind": e.kind,
-            "enabled": engine is not None,
+            "allowed": engine is not None,    # listed in ENGINES
+            "enabled": engine is not None and name not in self.disabled,
             "description": getattr(engine, "description", ""),
             "languages": list(getattr(engine, "languages", [])),
             "voice_clone": getattr(engine, "supports_clone", False),
@@ -405,6 +420,35 @@ class EngineManager:
         if e.weights_note:
             job.write("note: " + e.weights_note)
         return {"bytes": self.weights_status(e)["bytes"]}
+
+    async def setup(self, job: Job, engine) -> dict:
+        """Everything an engine needs: its environment (if missing) and its weights. Also repairs."""
+        e = CATALOG[job.engine]
+        if not consent_given(e.name):
+            raise PermissionError("license consent required before installing")
+        if env_dir(e.env) is None:  # type: ignore[arg-type]
+            await self.install(job, engine)
+        else:
+            job.write("program already installed; checking the model files")
+        return await self.download(job)
+
+    async def uninstall(self, job: Job, engine) -> dict:
+        """Remove the environment, source checkout, weights and other downloads of an add-on."""
+        e = CATALOG[job.engine]
+        freed = (await self.remove_weights(e.name, engine))["freed_bytes"]
+        for rel in e.extras:
+            freed += await asyncio.to_thread(_du, settings.data_dir / rel)
+            await asyncio.to_thread(shutil.rmtree, settings.data_dir / rel, True)
+        d = env_dir(e.env)  # type: ignore[arg-type]
+        if d is not None and d.parent == RUNTIME_ENVS:
+            freed += await asyncio.to_thread(_du, d)
+            await self.remove_env(e.name, engine)
+        elif d is not None:
+            job.write("the program is part of the image, so only the model files were removed")
+        if e.name in self.disabled:  # a later install starts enabled
+            self.set_enabled(e.name, True)
+        job.write(f"freed {freed / 1e9:.1f} GB")
+        return {"freed_bytes": freed}
 
     async def verify(self, job: Job, service) -> dict:
         from .schemas import SpeechRequest

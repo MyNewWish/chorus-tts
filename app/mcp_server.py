@@ -11,20 +11,49 @@ from mcp.types import AudioContent, TextContent
 
 from .audio import load_audio_source
 from .schemas import SpeechRequest
-from .service import TTSService, service
+from .service import PUBLIC_MODEL_NAMES, TTSService, service
 
-INSTRUCTIONS = """Local text-to-speech server.
-Engines (model names): qwen3-tts (default; multilingual, style instructions, voice cloning),
-kokoro (very fast presets), edge-tts (Microsoft online voices), chatterbox (23 languages, cloning,
-emotion exaggeration), indextts2 (zh/en cloning with emotion control), cosyvoice3 (multilingual +
-Chinese dialects, cloning, instructions), f5-tts (en/zh cloning), piper (lightweight CPU voices),
-breezyvoice (MediaTek Breeze TTS: Taiwanese Mandarin cloning, bopomofo overrides like 好[:ㄏㄠ3]).
-Extra engines start on demand; the first call to one may take a while.
-Use list_voices to discover voices. Clone a voice once with register_voice, then use its name as `voice`.
+INSTRUCTIONS = """Local text-to-speech server with several engines (selected by `model`).
+Use list_models to see which engines are available and what each one supports (languages, voice cloning,
+style instructions), and list_voices to discover voices.
+Some engines start on demand; the first call to one may take a while.
+Clone a voice once with register_voice, then use its name as `voice`.
 Audio is returned inline (base64) and as a download URL."""
 
+# What to tell clients about each engine's `options`; engines that are not listed take none worth naming.
+OPTION_HINTS = {
+    "chatterbox": 'chatterbox {"exaggeration": 0.7, "cfg_weight": 0.3}',
+    "indextts2": 'indextts2 {"emo_vector": [0,0,0.8,0,0,0,0,0]}',
+    "f5": 'f5-tts {"nfe_step": 32}',
+    "piper": 'piper {"speaker_id": 3}',
+}
 
-mcp = MCPServer("chorus-tts", instructions=INSTRUCTIONS, version="1.0.0")
+
+class ChorusMCP(MCPServer):
+    """Fills the engine names into tool descriptions on every tools/list, so clients are only told
+    about engines that are enabled and installed. Placeholders: <MODELS>, <CLONE_MODELS>, <ENGINES>,
+    <OPTIONS>."""
+
+    async def list_tools(self):
+        names = service.available()
+        clone = [PUBLIC_MODEL_NAMES[n] for n in names if service.engines[n].supports_clone]
+        fill = {
+            "<MODELS>": ", ".join(["tts-1 (default engine, auto-routed by voice)",
+                                   *(PUBLIC_MODEL_NAMES[n] for n in names)]),
+            "<CLONE_MODELS>": ", ".join(clone) or "none available",
+            "<ENGINES>": ", ".join(names),
+            "<OPTIONS>": "; ".join(OPTION_HINTS[n] for n in names if n in OPTION_HINTS) or "none for these engines",
+        }
+        tools = []
+        for tool in await super().list_tools():
+            text = tool.description or ""
+            for key, value in fill.items():
+                text = text.replace(key, value)
+            tools.append(tool.model_copy(update={"description": text}))
+        return tools
+
+
+mcp = ChorusMCP("chorus-tts", instructions=INSTRUCTIONS, version="1.0.0")
 
 
 def build_http_app():
@@ -68,17 +97,16 @@ async def text_to_speech(
 
     Args:
         text: Text to speak.
-        voice: Preset voice (e.g. Qwen3 'Ryan'/'Vivian', Kokoro 'af_heart', Edge 'en-US-AvaMultilingualNeural'),
-            an OpenAI voice name (alloy, echo, nova, ...), or the name of a registered cloned voice.
-        model: tts-1 (default engine, auto-routed by voice), qwen3-tts, kokoro, edge-tts, chatterbox,
-            indextts2, cosyvoice3, f5-tts, piper or breezyvoice.
+        voice: Preset voice from list_voices, an OpenAI voice name (alloy, echo, nova, ...), or the name of
+            a registered cloned voice.
+        model: One of: <MODELS>.
         language: Optional language hint, e.g. en, zh, ja, Auto.
-        instructions: Optional speaking-style prompt for qwen3-tts, e.g. "cheerful, fast".
+        instructions: Optional speaking-style prompt, e.g. "cheerful, fast" (models with `instructions` in
+            list_models).
         speed: 0.25 - 4.0.
         format: mp3, opus, aac, flac, wav or pcm.
         include_audio: Return the audio inline as base64 in addition to the download URL.
-        options: Engine-specific knobs, e.g. chatterbox {"exaggeration": 0.7, "cfg_weight": 0.3},
-            indextts2 {"emo_vector": [0,0,0.8,0,0,0,0,0]}, f5 {"nfe_step": 32}.
+        options: Engine-specific knobs: <OPTIONS>.
     """
     req = SpeechRequest(model=model, input=text, voice=voice, language=language, instructions=instructions,
                         speed=speed, response_format=format, options=options)  # type: ignore[arg-type]
@@ -108,8 +136,8 @@ async def clone_voice_speech(
         speed: 0.25 - 4.0.
         format: mp3, opus, aac, flac, wav or pcm.
         include_audio: Return the audio inline as base64 in addition to the download URL.
-        model: Cloning engine: qwen3-tts (default), chatterbox, indextts2, cosyvoice3, f5-tts or breezyvoice.
-        instructions: Emotion/style prompt (indextts2, cosyvoice3).
+        model: Cloning engine, one of: <CLONE_MODELS>. The default is qwen3-tts.
+        instructions: Emotion/style prompt (models with `instructions` in list_models).
         options: Engine-specific knobs (see text_to_speech).
     """
     req = SpeechRequest(model=model, input=text, reference_audio=reference_audio,
@@ -195,8 +223,7 @@ async def list_voices(engine: str | None = None, language: str | None = None, li
     """List available voices.
 
     Args:
-        engine: Optional filter: qwen3, kokoro, edge, chatterbox, indextts2, cosyvoice3, f5, piper,
-            or clone (registered cloned voices only).
+        engine: Optional filter: <ENGINES>, or clone (registered cloned voices only).
         language: Optional prefix filter, e.g. "en", "zh-CN".
         limit: Max voices to return.
     """
