@@ -23,10 +23,15 @@ Requests flow **API/MCP → `TTSService` → Engine → audio encode**.
 - **Speed**: a worker returns `(wav, sr, True)` when it applied speed natively. Otherwise the main app applies ffmpeg `atempo`. Qwen3 always uses `atempo`.
 - **VRAM budget**: on a 16 GB card, Qwen3 1.7B (CustomVoice + Base) and Kokoro use about 8.3 GB, which leaves room for one GPU worker. This is why `MAX_ACTIVE_WORKERS=1` is the default.
 - **Docker build gotchas**:
+  - The base is plain `ubuntu:24.04`, **not** `nvidia/cuda`: torch wheels bring their own CUDA and cuDNN, so a CUDA base ships them twice (+2.8 GB compressed). Nothing may rely on `/usr/local/cuda`.
+  - `uv-overrides.txt` keeps `triton` (only `torch.compile` needs it) out of the main venv. Pass it to every `uv pip install` there, or torch's dependency list brings triton back.
+  - Unpinned dependencies drift. When a new NumPy is ahead of numba, uv falls back to a 2021 numba that cannot build on 3.12, hence the `numba>=0.61` floors (`requirements.txt`, `f5.sh`).
   - **Install recipes** live in `scripts/engines/<env>.sh` (helpers in `_common.sh`), pinned to exact package versions and git commits. They are the single source for both the Dockerfile bake (`EXTRA_ENGINES`) and runtime installs from `/ui`; change installs there, never inline in the Dockerfile.
+  - Every env uses **Python 3.12**, like the main venv. Use another version only when an engine does not work on 3.12, and say why next to `begin_env` (today: only IndexTTS-2, on 3.11).
   - uv venvs have no setuptools, and resemble-perth (Chatterbox) and openai-whisper import `pkg_resources` at runtime, so `begin_env` installs `setuptools<81`. CosyVoice and BreezyVoice also build openai-whisper with `--build-constraint setuptools<70`.
   - CosyVoice requirements are filtered to drop deepspeed, tensorrt, gradio and the web server. CosyVoice and BreezyVoice pin `ruamel.yaml<0.19`, because older HyperPyYAML crashes with 0.19 (`'Loader' object has no attribute 'max_depth'`).
   - `finish_env` links `libnvrtc.so` to the versioned file in the `nvidia-cuda-nvrtc` wheel. cuDNN 8 (torch ≤2.3 wheels, e.g. BreezyVoice) dlopens the unversioned name and otherwise kills the worker on its first conv layer.
+  - Never let `onnxruntime` and `onnxruntime-gpu` land in one env: they overwrite each other's files. `breezyvoice.sh` drops the CPU one with an override.
   - BreezyVoice's G2PW opens an onnxruntime session without `providers`, which onnxruntime-gpu rejects; the worker defaults it to CPU.
   - Weight downloads use `huggingface_hub.snapshot_download` with `hf_xet` (chunk-parallel; `finish_env` installs it into every add-on env) and `HF_XET_HIGH_PERFORMANCE=1`. Each `Weights` entry in `CATALOG` must match the path and `allow_patterns` the worker actually loads, or the UI shows weights as missing.
 - **Compose and publishing**: `docker-compose.yml` only *pulls and runs* `ghcr.io/mynewwish/chorus-tts:latest`. It maps host port 8555 (`CHORUS_PORT`) to container port 8000; the dev loop below maps 8000 directly. Building goes through the `docker-compose.build.yml` overlay. Releases come from `.github/workflows/publish.yml`, triggered by a `v*` tag or a manual run. It publishes `:latest` (lean: core engines, add-ons installed from `/ui`) on hosted runners, and `:full` (every add-on baked in, about 45 GB uncompressed) only on the runner named by the `FULL_RUNNER` repo variable; without it full is skipped. `scripts/publish.ps1` and `scripts/publish.sh` are the local fallback. Any new runtime setting needs a `${VAR:-default}` entry in `docker-compose.yml`, so the defaults still start with no configuration.
@@ -82,7 +87,7 @@ Write test output (wav/mp3) to a scratch directory, never into the repo.
 ## Status
 
 - Verified on an RTX 4080 SUPER: Qwen3, Kokoro, Edge, cloning (one-off and saved), batching (JSON and zip) and MCP.
-- Verified through the engine manager (install, weights, verify) and `smoke_extra.py`: Chatterbox, CosyVoice 3, BreezyVoice.
-- Not yet run, because their licenses need the user's acceptance: F5-TTS, IndexTTS-2, Piper.
-- Written but not yet verified end to end: F5-TTS, IndexTTS-2 and Piper, and the model/language listing endpoints (`/v1/models`, `/v1/models/{id}`, `/v1/audio/languages`, MCP `list_models`). Their APIs were written from the upstream docs, so expect fixes when you first run them.
+- Verified through the engine manager (install, weights, verify) and `smoke_extra.py`: all six add-ons.
+- Chatterbox sometimes adds a second or two of babble after the sentence. It depends on the seed, not on the Python version.
+- Not covered by a smoke test: the model/language listing endpoints (`/v1/models`, `/v1/models/{id}`, `/v1/audio/languages`, MCP `list_models`).
 - Not exercised: `API_KEY` auth and `QWEN_ENABLE_DESIGN`.

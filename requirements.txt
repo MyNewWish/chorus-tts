@@ -11,3 +11,6 @@ qwen-tts>=0.1.1
 kokoro>=0.9.4
 misaki[en,ja,zh]>=0.9.4
 huggingface_hub
+# Via librosa. Without a floor, a NumPy newer than numba supports makes the resolver fall back to
+# a numba from 2021 that does not install on Python 3.12.
+numba>=0.61
