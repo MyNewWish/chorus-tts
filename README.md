@@ -27,7 +27,7 @@ Running modern TTS models yourself usually means hours of fighting Python versio
 ## What you need
 
 * An **NVIDIA GPU** with about **10 GB of VRAM** for the default engines (16 GB is comfortable). Using `QWEN_MODEL_SIZE=0.6B` lowers this; see [Configuration](#configuration).
-* About **35 GB of free disk**: about 21 GB for the image and about 10 GB of model weights on first start. Each add-on engine you install takes another 0.2–8 GB.
+* About **25 GB of free disk**: 9–13 GB for the image (a 4.5 GB download) and about 10 GB of model weights on first start. Each add-on engine you install takes another 0.2–8 GB.
 * **Docker with GPU support:**
 
 ### Windows 10/11
