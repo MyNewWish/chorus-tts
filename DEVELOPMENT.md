@@ -10,8 +10,6 @@ You need the same things as a user (an NVIDIA GPU, Docker with GPU support), plu
 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```
 
-To bake the Qwen3 and Kokoro weights into the image (a bigger image, but no download on first start), add `--build-arg PRELOAD_WEIGHTS=1`.
-
 ## Dev loop
 
 Build once, then iterate without rebuilding. The `docker-compose.dev.yml` overlay mounts `app/`, `workers/` and `scripts/` over the image and serves on port 8000:
@@ -24,7 +22,7 @@ To skip typing the `-f` flags, put `COMPOSE_FILE=docker-compose.yml;docker-compo
 
 * After editing `app/`, run `docker compose restart`; no rebuild is needed.
 * A worker picks up `workers/` edits the next time it starts.
-* Add-on envs installed from `/ui` live in the data volume, so they survive rebuilds. After editing a recipe in `scripts/engines/`, rebuild that env with `curl -X POST localhost:8000/admin/engines/<name>/install`; the weights are kept.
+* Engine envs installed from `/ui` live in the data volume, so they survive rebuilds. After editing a recipe in `scripts/engines/`, rebuild that env with `curl -X POST localhost:8000/admin/engines/<name>/install`; the weights are kept.
 * Rebuild only when you change the `Dockerfile` or `requirements.txt`.
 
 For the smoke tests and what counts as done, see [AGENTS.md → Verification](AGENTS.md#verification).
@@ -33,8 +31,8 @@ For the smoke tests and what counts as done, see [AGENTS.md → Verification](AG
 
 | Tag | Contents |
 |---|---|
-| `:latest`, `:<version>` | Qwen3, Kokoro and Edge built in; add-ons installed at runtime from `/ui` (default) |
-| `:full`, `:<version>-full` | every add-on baked in, about 45 GB uncompressed; for offline or air-gapped hosts |
+| `:latest`, `:<version>` | the server and Edge; engines are installed at runtime from `/ui` (default). About 0.4 GB compressed |
+| `:full`, `:<version>-full` | every engine's program baked in, about 50 GB uncompressed; model weights are still downloaded into `/data` |
 
 ## Publish with GitHub Actions
 
@@ -48,7 +46,7 @@ For the smoke tests and what counts as done, see [AGENTS.md → Verification](AG
 * **Manual:** Actions → *Publish image* → *Run workflow*, then pick `both`, `lean` or `full`.
 * **Runners:**
   * **Lean** (`:latest`) builds on GitHub-hosted `ubuntu-latest`, after the workflow frees preinstalled tooling.
-  * **Full** is about 45 GB uncompressed: one 6–8 GB Python environment per worker engine. Building it needs about 60 GB of free disk, which free hosted runners don't have. It builds only when the repository variable `FULL_RUNNER` names a runner that has the space: a self-hosted Linux runner (WSL Ubuntu next to Docker works) or a larger-runner label. Without that variable, full is skipped with a warning. You can also publish full from your machine with the scripts below.
+  * **Full** is about 50 GB uncompressed: one 6–8 GB Python environment per engine env. Building it needs about 70 GB of free disk, which free hosted runners don't have. It builds only when the repository variable `FULL_RUNNER` names a runner that has the space: a self-hosted Linux runner (WSL Ubuntu next to Docker works) or a larger-runner label. Without that variable, full is skipped with a warning. You can also publish full from your machine with the scripts below.
 * **Cost:** none for this public repo. Standard GitHub-hosted runners and GHCR storage are free for public repositories. The full build takes roughly 30–60 minutes on your own runner.
 
 ## Publish from your machine
@@ -71,8 +69,8 @@ For the smoke tests and what counts as done, see [AGENTS.md → Verification](AG
 
    Options:
    * `-NoPush` / `NO_PUSH=1` builds and tags without pushing.
-   * `-Full` / `FULL=1` bakes every add-on in and tags `:full`, `:<version>-full`, `:<sha>-full`.
-   * `-ExtraEngines "chatterbox piper"` / `EXTRA_ENGINES=...` bakes only those add-ons in (names: `chatterbox indextts cosyvoice f5 piper breezyvoice`).
+   * `-Full` / `FULL=1` bakes every engine in and tags `:full`, `:<version>-full`, `:<sha>-full`.
+   * `-ExtraEngines "chatterbox piper"` / `EXTRA_ENGINES=...` bakes only those envs in (names: `core chatterbox indextts cosyvoice f5 piper breezyvoice stableaudio`; `core` is Qwen3 and Kokoro).
    * `-Image docker.io/<user>/chorus-tts` / `IMAGE=...` uses another registry.
 
 3. **Check it** on any GPU host with `docker compose pull && docker compose up -d`.

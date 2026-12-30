@@ -6,15 +6,20 @@ and only needs numpy. The main app talks to it over 127.0.0.1:
   GET  /health      -> {"ok": true}
   GET  /voices      -> {"voices": [{"id", "name", "language", "gender", "description"}]}
   POST /synthesize  -> body {"items": [Item...]}
-                       resp {"results": [{"ok", "sr", "audio" (b64 float32 LE)} | {"ok": false, "error"}]}
+                       resp {"results": [{"ok", "sr", "channels", "audio" (b64 float32 LE, interleaved)}
+                                         | {"ok": false, "error"}], "gpu_bytes": size of the model on the GPU}
+  POST /park        -> move the model from the GPU to system memory; resp {"gpu_bytes": still held}
+  POST /unpark      -> move it back
 
-Item keys: text, voice, language, instructions, speed, ref_audio (wav path), ref_text, options (dict).
+Item keys: text, voice, language, instructions, speed, ref_audio (wav path), ref_text, voice_design,
+options (dict). Audio is mono unless the engine sets `stereo`.
 Requests are handled one at a time (single thread) so GPU work never overlaps.
 """
 from __future__ import annotations
 
 import argparse
 import base64
+import gc
 import json
 import logging
 import os
@@ -31,6 +36,8 @@ class WorkerEngine:
     """Subclass and implement load() + synth(); override synth_batch for native batching."""
 
     name = "worker"
+    stereo = False      # True: synth returns (channels, samples) and channels are kept
+    _parked: list | None = None
 
     def load(self) -> None:
         raise NotImplementedError
@@ -50,6 +57,103 @@ class WorkerEngine:
 
     def voices(self) -> list[dict]:
         return []
+
+    def onnx_sessions(self) -> list[tuple[object, str]]:
+        """(owner, attribute) of every onnxruntime session on the GPU. They cannot move, so parking
+        closes them and coming back opens them again."""
+        return []
+
+    def park(self) -> None:
+        """Move every torch module and tensor reachable from this engine to system memory."""
+        if self._parked is None:
+            self._onnx = []
+            for owner, attr in self.onnx_sessions():
+                s = getattr(owner, attr)
+                self._onnx.append((owner, attr, type(s), s._model_path, s.get_session_options(), s.get_providers()))
+                setattr(owner, attr, None)
+                del s
+            self._parked = move_off_gpu(self)
+
+    def unpark(self) -> None:
+        if self._parked is None:
+            return
+        move_to_gpu(self._parked)
+        for owner, attr, cls, path, options, providers in self._onnx:
+            setattr(owner, attr, cls(path, sess_options=options, providers=providers))
+        self._parked = None
+
+
+def move_off_gpu(root) -> list[tuple]:
+    """Move everything reachable from `root` to system memory; returns what move_to_gpu needs."""
+    if "torch" not in sys.modules:
+        return []
+    import torch
+
+    owners = _cuda_owners(root)
+    for owner, key in owners:
+        _place(owner, key, "cpu")
+    gc.collect()
+    torch.cuda.empty_cache()
+    return owners
+
+
+def move_to_gpu(owners: list[tuple]) -> None:
+    for owner, key in owners:
+        _place(owner, key, "cuda")
+
+
+def _place(owner, key, device: str) -> None:
+    if key is None:
+        owner.to(device)                       # a module moves in place
+    elif isinstance(owner, (dict, list)):
+        owner[key] = owner[key].to(device)
+    else:
+        setattr(owner, key, getattr(owner, key).to(device))
+
+
+def _cuda_owners(root) -> list[tuple]:
+    """(module, None) for each module holding GPU weights, and (owner, key) for each loose GPU tensor. Engines keep both in plain attributes, dicts and lists, so walking those finds them."""
+    import torch
+
+    found: list[tuple] = []
+    seen: set[int] = set()
+    stack = [root]
+    while stack:
+        o = stack.pop()
+        if id(o) in seen:
+            continue
+        seen.add(id(o))
+        if isinstance(o, dict):
+            items = list(o.items())
+        elif isinstance(o, (list, tuple, set)):
+            items = list(enumerate(o)) if len(o) < 5000 else []
+        elif hasattr(o, "__dict__") and not isinstance(o, type) and type(o).__module__ != "builtins":
+            items = list(vars(o).items())
+        else:
+            continue
+        if isinstance(o, torch.nn.Module) and any(
+                t.is_cuda for t in (*o.parameters(recurse=False), *o.buffers(recurse=False))):
+            found.append((o, None))
+        for k, v in items:
+            if isinstance(v, torch.nn.Parameter):
+                continue
+            if isinstance(v, torch.Tensor):
+                if v.is_cuda and not isinstance(o, (tuple, set)):
+                    found.append((o, k))
+            else:
+                stack.append(v)
+    return found
+
+
+def _gpu_bytes() -> int:
+    """GPU memory held by live tensors: between requests, that is the size of the model."""
+    if "torch" not in sys.modules:
+        return 0
+    import torch
+
+    if not torch.cuda.is_initialized():
+        return 0
+    return torch.cuda.memory_allocated()
 
 
 DATA_DIR = os.getenv("WORKER_DATA_DIR", "/data")
@@ -95,6 +199,22 @@ def to_mono_f32(wav) -> np.ndarray:
     return wav
 
 
+def encode_result(o, stereo: bool) -> dict:
+    # synth may return (wav, sr) or (wav, sr, speed_applied)
+    wav, sr = o[0], o[1]
+    channels = 1
+    if stereo:
+        if hasattr(wav, "detach"):
+            wav = wav.detach().float().cpu().numpy()
+        wav = np.atleast_2d(np.asarray(wav, dtype=np.float32))
+        channels = wav.shape[0]
+        wav = wav.T
+    else:
+        wav = to_mono_f32(wav)
+    return {"ok": True, "sr": int(sr), "channels": channels, "speed_applied": bool(o[2]) if len(o) > 2 else False,
+            "audio": base64.b64encode(np.ascontiguousarray(wav, dtype="<f4").tobytes()).decode()}
+
+
 def serve(engine: WorkerEngine) -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int)
@@ -135,6 +255,13 @@ def serve(engine: WorkerEngine) -> None:
             self._send(404, {"error": "not found"})
 
         def do_POST(self):
+            if self.path in ("/park", "/unpark"):
+                try:
+                    getattr(engine, self.path[1:])()
+                    return self._send(200, {"gpu_bytes": _gpu_bytes()})
+                except Exception as e:  # noqa: BLE001
+                    log.error("%s failed: %s\n%s", self.path, e, traceback.format_exc())
+                    return self._send(500, {"error": f"{type(e).__name__}: {e}"})
             if self.path != "/synthesize":
                 return self._send(404, {"error": "not found"})
             try:
@@ -146,13 +273,8 @@ def serve(engine: WorkerEngine) -> None:
                     if isinstance(o, Exception):
                         results.append({"ok": False, "error": f"{type(o).__name__}: {o}"})
                     else:
-                        # synth may return (wav, sr) or (wav, sr, speed_applied)
-                        wav, sr = o[0], o[1]
-                        speed_applied = bool(o[2]) if len(o) > 2 else False
-                        wav = to_mono_f32(wav)
-                        results.append({"ok": True, "sr": int(sr), "speed_applied": speed_applied,
-                                        "audio": base64.b64encode(wav.astype("<f4").tobytes()).decode()})
-                self._send(200, {"results": results})
+                        results.append(encode_result(o, engine.stereo))
+                self._send(200, {"results": results, "gpu_bytes": _gpu_bytes()})
             except Exception as e:  # noqa: BLE001
                 log.error("request failed: %s\n%s", e, traceback.format_exc())
                 self._send(500, {"error": f"{type(e).__name__}: {e}"})

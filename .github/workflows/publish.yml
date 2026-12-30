@@ -42,7 +42,7 @@ jobs:
           WANT: ${{ inputs.variant || 'both' }}
         run: |
           lean='{"variant":"lean","suffix":"","alias":"latest","extra":"","runner":"ubuntu-latest"}'
-          full="{\"variant\":\"full\",\"suffix\":\"-full\",\"alias\":\"full\",\"extra\":\"chatterbox indextts cosyvoice f5 piper breezyvoice\",\"runner\":\"${FULL_RUNNER}\"}"
+          full="{\"variant\":\"full\",\"suffix\":\"-full\",\"alias\":\"full\",\"extra\":\"core chatterbox indextts cosyvoice f5 piper breezyvoice stableaudio\",\"runner\":\"${FULL_RUNNER}\"}"
           items=()
           [ "$WANT" != full ] && items+=("$lean")
           if [ "$WANT" != lean ]; then

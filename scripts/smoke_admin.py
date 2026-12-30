@@ -1,5 +1,7 @@
 """Smoke test for the engine controls behind /ui: disable, enable, uninstall, install, test.
 
+(also: cancelling jobs, bad Hugging Face tokens)
+
 usage: python scripts/smoke_admin.py [base_url] [engine]
 Uninstalls and reinstalls the engine (default: piper, the smallest), so its license must already be
 accepted. Requires only httpx.
@@ -73,11 +75,39 @@ print("ok  uninstall freed", job("DELETE", "")["result"]["freed_bytes"], "bytes"
 s = status()
 assert not s["env"]["installed"] and s["weights"]["bytes"] == 0 and s["enabled"], s
 check(False, "is not installed")
+
+
+def cancelled(path: str, after: float) -> dict:
+    """Start a job, cancel it, and check that it really ended."""
+    j = c.post(f"/admin/engines/{ENG}{path}").json()
+    time.sleep(after)
+    r = c.post(f"/admin/jobs/{j['id']}/cancel")
+    assert r.status_code == 200 and r.json()["status"] == "cancelled", r.text
+    assert c.post(f"/admin/jobs/{j['id']}/cancel").status_code == 409, "a finished job cannot be cancelled"
+    s = status()
+    assert s["job"] is None, s
+    return s
+
+
+assert not cancelled("/setup", 1)["env"]["installed"]
+print("ok  cancel an install")
 job("POST", "/setup")
 print("ok  install")
+c.post(f"/admin/engines/{ENG}/unload")
+cancelled("/verify", 0.3)
+for _ in range(20):
+    if not status()["loaded"]:
+        break
+    time.sleep(0.5)
+assert not status()["loaded"], "cancelling a test must stop the engine it was loading"
+print("ok  cancel a test")
 job("POST", "/setup")
 print("ok  install again (repair)")
 job("POST", "/verify")
 check(True)
+for body, status in ((b'{"token": ""}', 400), (b'{"token": "hf_not_a_token"}', 400)):
+    r = c.put("/admin/hf-token", content=body, headers={"Content-Type": "application/json"})
+    assert r.status_code == status and "hf_not" not in r.text, r.text
+print("ok  bad Hugging Face tokens are rejected and not echoed")
 assert c.delete("/admin/engines/edge").status_code == 400, "built-in engines cannot be uninstalled"
 print("ALL OK")

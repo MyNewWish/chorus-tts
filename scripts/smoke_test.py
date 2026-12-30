@@ -1,8 +1,9 @@
 """End-to-end smoke test against a running server.
 
 usage: python scripts/smoke_test.py [base_url] [out_dir]
-Requires only httpx. Exercises: OpenAI speech (3 engines), clone (ad hoc + saved voice),
-batch (json + zip), and the MCP endpoint (initialize, tools/list, tools/call).
+Needs Qwen3-TTS and Kokoro installed. Requires only httpx. Exercises: OpenAI speech (3 engines), clone
+(ad hoc + saved voice), batch (json + zip + several models), leaving the GPU afterwards, and the MCP
+endpoint (initialize, tools/list, tools/call).
 """
 from __future__ import annotations
 
@@ -79,10 +80,27 @@ r = c.post("/v1/audio/speech/batch", json={"items": [
     {"model": "kokoro", "voice": "am_adam", "input": "Another Kokoro line."}]})
 assert r.status_code == 200 and all(x["ok"] for x in r.json()["results"]), r.text
 print("ok kokoro batch")
+want = ["qwen3", "kokoro", "edge", "qwen3", "kokoro"]
+mixed = {"qwen3": ("qwen3-tts", "Ryan"), "kokoro": ("kokoro", "af_heart"), "edge": ("edge-tts", "en-GB-SoniaNeural")}
 r = c.post("/v1/audio/speech/batch", json={"items": [
-    {"input": "one", "voice": "Ryan"}, {"model": "edge-tts", "voice": "en-GB-SoniaNeural", "input": "two"}]})
-assert r.status_code == 400 and "single engine" in r.text, (r.status_code, r.text)
-print("ok mixed-engine batch rejected")
+    {"id": f"m{i}", "model": mixed[e][0], "voice": mixed[e][1], "input": f"Mixed batch, line {i}."}
+    for i, e in enumerate(want)]})
+res = r.json()["results"]
+assert [x.get("engine") for x in res] == want and [x["id"] for x in res] == [f"m{i}" for i in range(5)], res
+print("ok mixed-model batch, results in the original order")
+r = c.post("/v1/audio/speech", json={"model": "stable-audio-open", "input": "x"})
+assert r.status_code == 400, (r.status_code, r.text)
+r = c.post("/v1/audio/sound-effects", json={"model": "kokoro", "prompt": "x"})
+assert r.status_code == 400 and "speech" in r.text, (r.status_code, r.text)
+print("ok speech and sound models are kept apart")
+if os.getenv("GPU_IDLE_SECONDS", "0") == "0":
+    for _ in range(20):
+        busy = [e["name"] for e in c.get("/admin/engines").json()["data"] if e["on_gpu"]]
+        if not busy:
+            break
+        time.sleep(1)
+    assert not busy, f"still on the GPU: {busy}"
+    print("ok the GPU is free again")
 
 # --- MCP (Streamable HTTP, JSON-RPC)
 mh = {**H, "Accept": "application/json, text/event-stream", "Content-Type": "application/json"}

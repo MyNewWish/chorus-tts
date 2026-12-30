@@ -25,16 +25,14 @@ class Settings:
     public_base_url: str = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
 
     data_dir: Path = Path(os.getenv("DATA_DIR", "/data"))
-    # Engines to enable. In-process: qwen3, kokoro, edge.
-    # Isolated workers (only if their env was built into the image):
-    #   chatterbox, indextts2, cosyvoice3, f5, piper, breezyvoice
+    # Engines that may be used. Only edge is built in; the rest are installed from /ui.
     engines: list[str] = field(default_factory=lambda: _list(
-        "ENGINES", "qwen3,kokoro,edge,chatterbox,indextts2,cosyvoice3,f5,piper,breezyvoice"))
+        "ENGINES", "qwen3,kokoro,edge,chatterbox,indextts2,cosyvoice3,f5,piper,breezyvoice,"
+                   "stable-audio-3-sfx,stable-audio-open"))
     # Engine used for OpenAI model names like tts-1 / tts-1-hd / gpt-4o-mini-tts
     default_engine: str = os.getenv("DEFAULT_ENGINE", "qwen3").lower()
-    # Engines loaded at startup; the rest load on first use.
-    preload_engines: list[str] = field(default_factory=lambda: _list("PRELOAD_ENGINES", "qwen3,kokoro,edge"))
-    device: str = os.getenv("DEVICE", "cuda")
+    # Engines loaded into system memory at startup and kept there; the rest load on first use.
+    preload_engines: list[str] = field(default_factory=lambda: _list("PRELOAD_ENGINES", ""))
     # Engine manager (/ui, /admin): install engines, download weights, verify
     admin_enabled: bool = _bool("ADMIN_ENABLED", True)
     # Files fetched at once per Hugging Face repo (huggingface_hub default is 8)
@@ -46,7 +44,12 @@ class Settings:
     envs_dir: str = os.getenv("ENVS_DIR", "/opt/envs")
     workers_dir: str = os.getenv("WORKERS_DIR", "/srv/workers")
     worker_base_port: int = int(os.getenv("WORKER_BASE_PORT", "8100"))
-    max_active_workers: int = int(os.getenv("MAX_ACTIVE_WORKERS", "1"))  # GPU workers alive at once
+    max_active_workers: int = int(os.getenv("MAX_ACTIVE_WORKERS", "1"))  # engines on the GPU at once
+    # Seconds an engine stays on the GPU after its queue is empty, before it moves to system memory.
+    # 0: at once (the GPU is shared with other programs); -1: until another engine needs the room.
+    gpu_idle_seconds: int = int(os.getenv("GPU_IDLE_SECONDS", "0"))
+    gpu_wait_seconds: int = int(os.getenv("GPU_WAIT_SECONDS", "60"))  # wait for other programs to free the GPU
+    max_queue: int = int(os.getenv("MAX_QUEUE", "100"))               # requests waiting at once
     worker_idle_seconds: int = int(os.getenv("WORKER_IDLE_SECONDS", "900"))
     worker_start_timeout: int = int(os.getenv("WORKER_START_TIMEOUT", "1800"))  # first start downloads weights
 
@@ -57,12 +60,10 @@ class Settings:
     # VoiceDesign is only published at 1.7B; off by default to save VRAM
     qwen_design_model: str = os.getenv("QWEN_DESIGN_MODEL", "")
     qwen_enable_design: bool = _bool("QWEN_ENABLE_DESIGN", False)
-    qwen_attn: str = os.getenv("QWEN_ATTN", "sdpa")  # sdpa | flash_attention_2 | eager
-    qwen_dtype: str = os.getenv("QWEN_DTYPE", "bfloat16")
+    # QWEN_ATTN, QWEN_DTYPE and MAX_BATCH_SIZE are read by workers/qwen3_worker.py.
     qwen_default_speaker: str = os.getenv("QWEN_DEFAULT_SPEAKER", "Ryan")
 
     # Batching
-    max_batch_size: int = int(os.getenv("MAX_BATCH_SIZE", "8"))
     batch_wait_ms: int = int(os.getenv("BATCH_WAIT_MS", "30"))
     max_chunk_chars: int = int(os.getenv("MAX_CHUNK_CHARS", "300"))
     max_batch_items: int = int(os.getenv("MAX_BATCH_ITEMS", "64"))  # per HTTP batch request

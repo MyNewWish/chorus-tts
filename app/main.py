@@ -31,7 +31,7 @@ async def lifespan(_: FastAPI):
     await service.startup()
     cleanup = asyncio.create_task(service.cleanup_loop())
     async with mcp.session_manager.run():
-        log.info("chorus-tts ready: engines=%s default=%s", list(service.engines), settings.default_engine)
+        log.info("chorus-tts ready: engines=%s default=%s", service.available(), service.default_engine())
         yield
     cleanup.cancel()
     await service.shutdown()
@@ -40,9 +40,9 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="chorus-tts", version="1.0.0", lifespan=lifespan,
               description="Many TTS engines behind one OpenAI-compatible API and an MCP endpoint at /mcp: "
                           "Qwen3-TTS, Kokoro, Edge TTS, Chatterbox, IndexTTS-2, CosyVoice 3, F5-TTS, "
-                          "BreezyVoice and Piper, with voice cloning and batching")
+                          "BreezyVoice and Piper, with voice cloning and batching, plus Stable Audio sound effects")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
-                   expose_headers=["X-TTS-Engine", "X-Audio-Duration", "Mcp-Session-Id"])
+                   expose_headers=["X-TTS-Engine", "X-Audio-Duration", "X-Seed", "Mcp-Session-Id"])
 
 OPEN_PATHS = {"/", "/ui", "/health", "/docs", "/openapi.json", "/redoc"}  # /ui asks for the key itself
 

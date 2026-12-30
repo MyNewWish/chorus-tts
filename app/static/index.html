@@ -101,17 +101,19 @@
     <button data-tab="connect">Connect (MCP &amp; API)</button>
   </nav>
 
-  <section id="tab-engines"><div class="grid" id="engines"></div></section>
+  <section id="tab-engines"><div id="welcome"></div><div class="grid" id="engines"></div></section>
 
   <section id="tab-playground" hidden>
     <div class="play">
       <label>Engine <select id="pg-engine"></select></label>
-      <label>Voice <select id="pg-voice"></select></label>
-      <label class="full">Text <textarea id="pg-text" rows="4">Hello! This is chorus TTS, many engines with one voice.</textarea></label>
-      <label>Language (optional) <input type="text" id="pg-lang" placeholder="en, zh, ja, Auto…"></label>
+      <label data-for="speech">Voice <select id="pg-voice"></select></label>
+      <label data-for="sound" hidden>Seconds <input type="number" id="pg-duration" min="1" step="0.5" value="5"></label>
+      <label class="full"><span id="pg-text-label">Text</span> <textarea id="pg-text" rows="4">Hello! This is chorus TTS, many engines with one voice.</textarea></label>
+      <label data-for="speech">Language (optional) <input type="text" id="pg-lang" placeholder="en, zh, ja, Auto…"></label>
       <label>Format <select id="pg-format"><option>mp3</option><option>wav</option><option>opus</option><option>flac</option></select></label>
-      <label class="full">Instructions / style (Qwen3, IndexTTS-2, CosyVoice 3) <input type="text" id="pg-instr" placeholder="e.g. cheerful and a little fast"></label>
-      <label>Speed <span class="row"><input type="range" id="pg-speed" min="0.5" max="2" step="0.05" value="1" style="flex:1"><span id="pg-speed-v">1.00×</span></span></label>
+      <label class="full" data-for="sound" hidden>Avoid (optional) <input type="text" id="pg-negative" placeholder="e.g. music, voices"></label>
+      <label class="full" data-for="speech">Instructions / style (Qwen3, IndexTTS-2, CosyVoice 3) <input type="text" id="pg-instr" placeholder="e.g. cheerful and a little fast"></label>
+      <label data-for="speech">Speed <span class="row"><input type="range" id="pg-speed" min="0.5" max="2" step="0.05" value="1" style="flex:1"><span id="pg-speed-v">1.00×</span></span></label>
       <label>Seed (optional) <input type="text" id="pg-seed" placeholder="42"></label>
       <div class="full" id="pg-clone">
         <label>Clone a voice: reference clip (3–10 s), leave empty to use the preset voice <input type="file" id="pg-ref" accept="audio/*"></label>
@@ -163,6 +165,7 @@
         <li><code>clone_voice_speech</code>: speak with a voice cloned from a reference clip (URL or base64)</li>
         <li><code>design_voice_speech</code>: describe a voice in words (Qwen3 VoiceDesign, when enabled)</li>
         <li><code>batch_text_to_speech</code>: many items in one call</li>
+        <li><code>generate_sound_effect</code>, <code>batch_generate_sound_effects</code>: sound effects from a description (when a sound model is installed)</li>
         <li><code>list_models</code>, <code>list_voices</code>: discover engines, languages and voices</li>
         <li><code>register_voice</code>, <code>delete_voice</code>: manage saved cloned voices</li>
       </ul>
@@ -180,12 +183,21 @@
 <dialog id="consent">
   <h2 id="c-title">License</h2>
   <div id="c-body"></div>
+  <div id="c-gated" hidden>
+    <div class="lic"><b>Hugging Face login</b>
+      <div class="muted" style="margin:4px 0">Hugging Face only lets signed-in users who accepted the terms download this model.</div>
+      <ol style="margin:4px 0;padding-left:20px"><li>Accept the terms on the model page: <span id="c-pages"></span></li>
+        <li id="c-token-step">Create a <b>read</b> token at <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener">huggingface.co/settings/tokens ↗</a> and paste it here:
+          <input type="password" id="c-token" autocomplete="off" placeholder="hf_…" style="width:100%;margin-top:6px"></li></ol>
+      <div class="muted" id="c-token-saved" hidden><span id="c-token-from"></span> <button id="c-token-change">Use another token</button> <button id="c-token-remove">Remove it</button></div>
+      <div class="err" id="c-err"></div></div>
+  </div>
   <label class="row" style="margin:12px 0"><input type="checkbox" id="c-check"> I have read and accept these license terms for this deployment.</label>
   <div class="row" style="justify-content:flex-end"><button id="c-cancel">Cancel</button><button class="primary" id="c-ok" disabled>Accept</button></div>
 </dialog>
 
 <dialog id="logdlg" style="max-width:900px">
-  <div class="row"><h2 id="l-title" style="flex:1">Job</h2><span id="l-status"></span><button id="l-close">Close</button></div>
+  <div class="row"><h2 id="l-title" style="flex:1">Job</h2><span id="l-status"></span><button id="l-cancel" hidden>Cancel job</button><button id="l-close">Close</button></div>
   <pre class="log" id="l-log"></pre>
 </dialog>
 
@@ -266,9 +278,27 @@ function installState(e) {
 const canUninstall = (e) => e.kind === "worker" && (e.env.removable || e.weights.bytes > 0);
 const usable = (e) => e.enabled && installState(e) === "ready" && e.consent_given;
 
+// Shown until one of the two engines that can serve tts-1 is installed (also after updating from a
+// version that had them built in).
+function renderWelcome() {
+  const voices = engines.filter(e => e.name === "kokoro" || e.name === "qwen3");
+  const show = sysInfo.admin_enabled && !voices.some(e => installState(e) === "ready" || e.job);
+  const option = (name, title, text) => {
+    const e = voices.find(x => x.name === name && x.allowed);
+    return e ? `<div class="row" style="margin-top:8px"><button class="primary" data-act="setup" data-e="${name}">Install ${title}</button><span class="muted">${text}</span></div>` : "";
+  };
+  const html = show ? `<div class="card" style="margin-bottom:14px"><h3>Install a voice engine to get started</h3>
+    <div class="desc">Engines are downloaded once and kept on your data disk. You can add or remove them at any time.</div>
+    ${option("kokoro", "Kokoro", "Small and very fast, about 50 ready-made voices.")}
+    ${option("qwen3", "Qwen3-TTS", "Clones voices and follows style instructions. A bigger download, about 10 GB of models.")}</div>` : "";
+  const box = $("#welcome");
+  if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
+}
+
 // Replace only the cards whose markup changed, so polling never restarts an <audio> player
 // or swallows a click on a card that did not change.
 function renderEngines() {
+  renderWelcome();
   const grid = $("#engines");
   const html = engines.map(cardHtml);
   if (grid.children.length !== html.length) {
@@ -296,11 +326,12 @@ function cardHtml(e) {
   return `<div class="card${e.enabled ? "" : " off"}">
     <h3>${esc(e.title)} <span class="grow"></span>${state === "ready" || !e.allowed ? toggle : ""}</h3>
     <div class="desc">${esc(e.description || "")}</div>
-    <div class="chips">${status}${e.loaded ? `<span class="chip info">loaded</span>` : ""}${e.voice_clone ? `<span class="chip info">voice clone</span>` : ""}</div>
+    <div class="chips">${status}${e.on_gpu ? `<span class="chip info">on the GPU</span>` : e.loaded && e.kind === "worker" ? `<span class="chip info" title="Loaded in system memory, not using the GPU">in memory</span>` : ""}${e.type === "sound" ? `<span class="chip info">sound effects</span>` : ""}${e.voice_clone ? `<span class="chip info">voice clone</span>` : ""}</div>
     <dl class="kv"><dt>Languages</dt><dd>${esc((e.languages || []).join(", ") || "per voice")}</dd>
       <dt>License</dt><dd class="chips">${lic}</dd></dl>
     ${e.notice ? `<div class="notice">${esc(e.notice)}</div>` : ""}
-    ${busy ? `<div class="row"><span class="spinner"></span><span>${esc(e.job.action)} running…</span><button data-act="log" data-job="${e.job.id}">View log</button></div>` : ""}
+    ${e.env && e.env.shared_with.length ? `<div class="muted">Shares its program files with ${esc(e.env.shared_with.join(", "))}.</div>` : ""}
+    ${busy ? `<div class="row"><span class="spinner"></span><span>${esc(e.job.action)} running…</span><button data-act="log" data-job="${e.job.id}">View log</button>${e.job.action === "uninstall" ? "" : `<button data-act="cancel" data-job="${e.job.id}">Cancel</button>`}</div>` : ""}
     ${v ? `<div class="verify"><span class="chip ok">tested</span><span class="muted">${v.audio_seconds}s of audio in ${v.synth_seconds}s</span><audio controls src="${esc(v.url)}"></audio></div>` : ""}
     <div class="row">
       ${state === "missing" ? btn("setup", "Install", "primary") : state === "broken" ? btn("setup", "Repair", "primary")
@@ -319,13 +350,14 @@ $("#engines").addEventListener("change", async (ev) => {
   refresh();
 });
 
-$("#engines").addEventListener("click", async (ev) => {
+$("#tab-engines").addEventListener("click", async (ev) => {
   const b = ev.target.closest("button[data-act]");
   if (!b) return;
   const name = b.dataset.e, act = b.dataset.act;
   const e = engines.find(x => x.name === name);
   if (act === "log") return openLog(b.dataset.job);
-  if (act === "consent" || (act === "setup" && e.consent_required && !e.consent_given)) return openConsent(e, act === "setup");
+  if (act === "cancel") { b.disabled = true; return cancelJob(b.dataset.job); }
+  if (act === "consent" || (act === "setup" && (e.consent_required && !e.consent_given || e.gated && !(sysInfo && sysInfo.hf_token)))) return openConsent(e, act === "setup");
   if (act === "uninstall") {
     const size = (e.env.removable ? e.env.bytes : 0) + e.weights.bytes;
     if (!confirm(`Uninstall ${e.title} and delete its model? This frees about ${gb(size)}, and installing it again means downloading it again.\n\nTo only hide it, switch it to Disabled instead. Cloned voices are kept.`)) return;
@@ -352,12 +384,34 @@ function openConsent(e, install) {
   $("#c-body").innerHTML = e.licenses.filter(l => l.consent).map(l =>
     `<div class="lic"><b>${esc(l.name)}</b><div class="muted" style="margin:4px 0">${esc(l.summary)}</div><a href="${esc(l.url)}" target="_blank" rel="noopener">Read the full terms ↗</a></div>`).join("") +
     (e.notice ? `<p class="notice">${esc(e.notice)}</p>` : "");
+  const token = sysInfo && sysInfo.hf_token;
+  $("#c-gated").hidden = !e.gated; $("#c-token").value = ""; $("#c-err").textContent = "";
+  $("#c-pages").innerHTML = e.model_pages.map(p => `<a href="${esc(p)}" target="_blank" rel="noopener">${esc(p.split("/").pop())} ↗</a>`).join(" ");
+  showToken(token);
   $("#c-check").checked = false; $("#c-ok").disabled = true;
   $("#consent").showModal();
 }
 $("#c-check").onchange = () => $("#c-ok").disabled = !$("#c-check").checked;
+function showToken(source) {
+  $("#c-token-step").hidden = !!source; $("#c-token-saved").hidden = !source;
+  $("#c-token-from").textContent = source === "ui" ? "Using the token saved here." : "Using HF_TOKEN from the server's settings (.env).";
+  $("#c-token-remove").hidden = source !== "ui";
+}
+$("#c-token-change").onclick = () => { $("#c-token-step").hidden = false; $("#c-token-saved").hidden = true; };
+$("#c-token-remove").onclick = async () => {
+  try { sysInfo.hf_token = (await api("/admin/hf-token", { method: "DELETE" }).then(r => r.json())).hf_token; }
+  catch (err) { return $("#c-err").textContent = err.message; }
+  showToken(sysInfo.hf_token);
+};
 $("#c-cancel").onclick = () => $("#consent").close();
 $("#c-ok").onclick = async () => {
+  const token = $("#c-token").value.trim();
+  if (consentEngine.gated && !$("#c-token-step").hidden) {
+    if (!token) return $("#c-err").textContent = "Paste a token first.";
+    try { await api("/admin/hf-token", { method: "PUT", json: { token } }); }
+    catch (err) { return $("#c-err").textContent = err.message; }
+    $("#c-token").value = "";
+  }
   $("#consent").close();
   try { await api(`/admin/engines/${consentEngine.name}/consent`, { method: "POST", json: { accept: true } }); }
   catch (err) { return alert(err.message); }
@@ -366,14 +420,21 @@ $("#c-ok").onclick = async () => {
 
 // ------------------------------------------------------------------ job log
 let logTimer = null;
+async function cancelJob(id) {
+  try { await api(`/admin/jobs/${id}/cancel`, { method: "POST" }); } catch (err) { alert(err.message); }
+  refresh();
+}
 async function openLog(id) {
+  $("#l-cancel").hidden = true; $("#l-cancel").disabled = false;
+  $("#l-cancel").onclick = () => { $("#l-cancel").disabled = true; cancelJob(id); };
   $("#logdlg").showModal();
   const tick = async () => {
     try {
       const j = await api(`/admin/jobs/${id}?tail=1000`).then(r => r.json());
       $("#l-title").textContent = `${j.engine}: ${j.action}`;
       $("#l-status").innerHTML = j.status === "running" ? `<span class="spinner"></span>` :
-        `<span class="chip ${j.status === "succeeded" ? "ok" : "bad"}">${esc(j.status)}</span>`;
+        `<span class="chip ${j.status === "succeeded" ? "ok" : j.status === "failed" ? "bad" : ""}">${esc(j.status)}</span>`;
+      $("#l-cancel").hidden = j.status !== "running" || j.action === "uninstall";
       const pre = $("#l-log"); const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
       pre.textContent = j.log.join("\n") + (j.error ? `\n\n${j.error}` : "");
       if (atBottom) pre.scrollTop = pre.scrollHeight;
@@ -389,7 +450,7 @@ async function loadJobs() {
     const j = await api("/admin/jobs").then(r => r.json());
     $("#jobs").innerHTML = j.data.length ? `<div class="card">${j.data.map(x => `<div class="row" style="justify-content:space-between;border-bottom:1px solid var(--line);padding:6px 0">
       <span><b>${esc(x.engine)}</b> · ${esc(x.action)} · <span class="muted">${new Date(x.started * 1000).toLocaleString()}</span></span>
-      <span class="row"><span class="chip ${x.status === "succeeded" ? "ok" : x.status === "failed" ? "bad" : "info"}">${esc(x.status)}</span><button data-job="${x.id}">Log</button></span></div>`).join("")}</div>`
+      <span class="row"><span class="chip ${x.status === "succeeded" ? "ok" : x.status === "failed" ? "bad" : x.status === "running" ? "info" : ""}">${esc(x.status)}</span><button data-job="${x.id}">Log</button></span></div>`).join("")}</div>`
       : `<p class="muted">No jobs yet.</p>`;
     $("#jobs").querySelectorAll("button[data-job]").forEach(b => b.onclick = () => openLog(b.dataset.job));
   } catch (err) { $("#jobs").innerHTML = `<p class="err">${esc(err.message)}</p>`; }
@@ -397,20 +458,23 @@ async function loadJobs() {
 
 // ------------------------------------------------------------------ playground
 const MODEL_IDS = { qwen3: "qwen3-tts", kokoro: "kokoro", edge: "edge-tts", chatterbox: "chatterbox", indextts2: "indextts2",
-  cosyvoice3: "cosyvoice3", f5: "f5-tts", piper: "piper", breezyvoice: "breezyvoice" };
+  cosyvoice3: "cosyvoice3", f5: "f5-tts", piper: "piper", breezyvoice: "breezyvoice" };  // others: same as the name
 function fillEngineSelect() {
   const sel = $("#pg-engine"); const cur = sel.value;
   const ready = engines.filter(usable);
-  sel.innerHTML = ready.map(e => `<option value="${e.name}">${esc(e.title)}</option>`).join("");
+  sel.innerHTML = ready.map(e => `<option value="${e.name}">${esc(e.title)}${e.type === "sound" ? " (sound effects)" : ""}</option>`).join("");
   if (ready.some(e => e.name === cur)) sel.value = cur;
   if (sel.value !== sel.dataset.loaded) loadVoices();
 }
 async function loadVoices() {
   const sel = $("#pg-engine"); const name = sel.value; sel.dataset.loaded = name;
   const e = engines.find(x => x.name === name);
+  const sound = !!e && e.type === "sound";
+  document.querySelectorAll("#tab-playground [data-for]").forEach(x => x.hidden = (x.dataset.for === "sound") !== sound);
+  $("#pg-text-label").textContent = sound ? "Describe the sound (in English)" : "Text";
   $("#pg-clone").hidden = !(e && e.voice_clone);
   const vs = $("#pg-voice"); vs.innerHTML = `<option value="">(default)</option>`;
-  if (!name) return;
+  if (!name || sound) return;
   try {
     const r = await api(`/v1/audio/voices?engine=${encodeURIComponent(name)}`).then(r => r.json());
     const clones = await api(`/v1/audio/voices?engine=clone`).then(r => r.json()).catch(() => ({ data: [] }));
@@ -426,7 +490,8 @@ const fileB64 = (f) => new Promise((res, rej) => { const r = new FileReader(); r
 $("#pg-go").onclick = async () => {
   const name = $("#pg-engine").value;
   if (!name) return alert("Install or enable an engine first (Engines tab).");
-  const body = { model: MODEL_IDS[name], input: $("#pg-text").value, response_format: $("#pg-format").value,
+  const sound = engines.find(x => x.name === name).type === "sound";
+  let body = { model: MODEL_IDS[name] || name, input: $("#pg-text").value, response_format: $("#pg-format").value,
     speed: Number($("#pg-speed").value) };
   if ($("#pg-voice").value) body.voice = $("#pg-voice").value;
   if ($("#pg-lang").value.trim()) body.language = $("#pg-lang").value.trim();
@@ -438,14 +503,19 @@ $("#pg-go").onclick = async () => {
     if ($("#pg-ref-text").value.trim()) body.reference_text = $("#pg-ref-text").value.trim();
     delete body.voice;
   }
-  $("#pg-go").disabled = true; $("#pg-status").innerHTML = `<span class="spinner"></span> generating… (the first call to an add-on engine loads it, which can take a while)`;
+  if (sound) {
+    body = { model: name, prompt: $("#pg-text").value, response_format: body.response_format, duration: Number($("#pg-duration").value) };
+    if ($("#pg-seed").value.trim()) body.seed = Number($("#pg-seed").value);
+    if ($("#pg-negative").value.trim()) body.negative_prompt = $("#pg-negative").value.trim();
+  }
+  $("#pg-go").disabled = true; $("#pg-status").innerHTML = `<span class="spinner"></span> generating… (the first call to an engine loads it, which can take a while)`;
   $("#pg-out").innerHTML = "";
   const t0 = performance.now();
   try {
-    const r = await api("/v1/audio/speech", { method: "POST", json: body });
+    const r = await api(sound ? "/v1/audio/sound-effects" : "/v1/audio/speech", { method: "POST", json: body });
     const blob = await r.blob(); const url = URL.createObjectURL(blob);
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
-    $("#pg-status").textContent = `${r.headers.get("x-tts-engine")} · ${r.headers.get("x-audio-duration")}s of audio in ${secs}s`;
+    $("#pg-status").textContent = `${r.headers.get("x-tts-engine")} · ${r.headers.get("x-audio-duration")}s of audio in ${secs}s` + (r.headers.get("x-seed") ? ` · seed ${r.headers.get("x-seed")}` : "");
     $("#pg-out").innerHTML = `<div class="row"><audio controls autoplay src="${url}"></audio><a href="${url}" download="chorus-${name}.${body.response_format}">Download</a></div>`;
   } catch (err) { $("#pg-status").textContent = ""; $("#pg-out").innerHTML = `<div class="err">${esc(err.message)}</div>`; }
   $("#pg-go").disabled = false; refresh();

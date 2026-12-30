@@ -4,21 +4,31 @@ from __future__ import annotations
 import base64
 import io
 import json
+import re
 import zipfile
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 
 from .config import settings
-from .schemas import BatchRequest, BatchResponse, BatchResultItem, SpeechRequest
-from .service import UserError, service
+from .engines.worker import BusyError
+from .schemas import (BatchRequest, BatchResponse, BatchResultItem, SoundBatchRequest, SoundRequest, SpeechRequest)
+from .service import SpeechOutput, UserError, service
 
 router = APIRouter()
 
 
 def _err(e: Exception) -> HTTPException:
-    status = 400 if isinstance(e, UserError) else 500
-    return HTTPException(status_code=status, detail={"error": {"message": str(e), "type": type(e).__name__}})
+    status = 400 if isinstance(e, UserError) else 503 if isinstance(e, BusyError) else 500
+    return HTTPException(status_code=status, detail={"error": {"message": str(e), "type": type(e).__name__}},
+                         headers={"Retry-After": "10"} if status == 503 else None)
+
+
+def _audio(out: SpeechOutput) -> Response:
+    headers = {"X-TTS-Engine": out.engine, "X-Audio-Duration": str(out.duration)}
+    if out.seed is not None:
+        headers["X-Seed"] = str(out.seed)
+    return Response(content=out.data, media_type=out.media_type, headers=headers)
 
 
 @router.post("/v1/audio/speech")
@@ -27,8 +37,7 @@ async def create_speech(req: SpeechRequest):
         out = await service.speak(req)
     except Exception as e:  # noqa: BLE001
         raise _err(e) from e
-    return Response(content=out.data, media_type=out.media_type,
-                    headers={"X-TTS-Engine": out.engine, "X-Audio-Duration": str(out.duration)})
+    return _audio(out)
 
 
 @router.post("/v1/audio/speech/clone")
@@ -49,16 +58,34 @@ async def create_speech_clone(
         out = await service.speak(req)
     except Exception as e:  # noqa: BLE001
         raise _err(e) from e
-    return Response(content=out.data, media_type=out.media_type,
-                    headers={"X-TTS-Engine": out.engine, "X-Audio-Duration": str(out.duration)})
+    return _audio(out)
 
 
 @router.post("/v1/audio/speech/batch", response_model=BatchResponse)
 async def create_speech_batch(req: BatchRequest):
+    return await _batch(req, service.speak_batch, "speech")
+
+
+@router.post("/v1/audio/sound-effects")
+async def create_sound_effect(req: SoundRequest):
+    """Generate a sound effect from a text prompt (stereo)."""
+    try:
+        out = await service.sound(req)
+    except Exception as e:  # noqa: BLE001
+        raise _err(e) from e
+    return _audio(out)
+
+
+@router.post("/v1/audio/sound-effects/batch", response_model=BatchResponse)
+async def create_sound_effect_batch(req: SoundBatchRequest):
+    return await _batch(req, service.sound_batch, "sound_effects")
+
+
+async def _batch(req: BatchRequest | SoundBatchRequest, run, kind: str):
     if not req.items:
         raise HTTPException(400, "items is empty")
     try:
-        outs = await service.speak_batch(list(req.items))
+        outs = await run(list(req.items))
     except Exception as e:  # noqa: BLE001
         raise _err(e) from e
 
@@ -70,18 +97,19 @@ async def create_speech_batch(req: BatchRequest):
         else:
             results.append(BatchResultItem(
                 id=rid, index=i, ok=True, engine=out.engine, response_format=out.fmt, duration=out.duration,
-                audio_base64=base64.b64encode(out.data).decode() if req.output == "json" else None))
+                seed=out.seed, audio_base64=base64.b64encode(out.data).decode() if req.output == "json" else None))
 
     if req.output == "zip":
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
             for r, out in zip(results, outs):
                 if r.ok:
-                    zf.writestr(f"{r.index:04d}_{r.id}.{r.response_format}", out.data)  # type: ignore[union-attr]
+                    name = re.sub(r"[^\w.-]", "_", r.id)  # ids come from the client; keep them out of paths
+                    zf.writestr(f"{r.index:04d}_{name}.{r.response_format}", out.data)
             zf.writestr("manifest.json", json.dumps([r.model_dump(exclude_none=True) for r in results], indent=2))
         return Response(buf.getvalue(), media_type="application/zip",
-                        headers={"Content-Disposition": 'attachment; filename="speech_batch.zip"'})
-    return BatchResponse(results=results)
+                        headers={"Content-Disposition": f'attachment; filename="{kind}_batch.zip"'})
+    return BatchResponse(object=f"audio.{kind}.batch", results=results)  # type: ignore[arg-type]
 
 
 @router.get("/v1/models")
@@ -104,6 +132,8 @@ async def list_languages():
     """Language code -> list of models that support it."""
     langs: dict[str, list[str]] = {}
     for m in await service.list_models():
+        if m.get("type") == "sound":
+            continue
         for lang in m.get("languages", []):
             langs.setdefault(lang, []).append(m["id"])
     return {"object": "list", "data": [{"language": k, "models": v} for k, v in sorted(langs.items())]}

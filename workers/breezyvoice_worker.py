@@ -38,6 +38,9 @@ class BreezyVoice(WorkerEngine):
         self.g2pw = self._g2pw(G2PWConverter)
         self._prompt_cache: dict[str, tuple] = {}
 
+    def onnx_sessions(self):
+        return [(self.cosyvoice.frontend, "speech_tokenizer_session")]
+
     @staticmethod
     def _g2pw(converter_cls):
         """G2PW opens an onnxruntime session without `providers`, which onnxruntime-gpu rejects.
