@@ -40,8 +40,12 @@ class Open1(WorkerEngine):
     def load(self) -> None:
         import torch
         from diffusers import StableAudioPipeline
+        from huggingface_hub import hf_hub_download
 
-        self.pipe = StableAudioPipeline.from_pretrained("stabilityai/stable-audio-open-1.0", torch_dtype=torch.float16)
+        # Load by folder: given the repo name, diffusers also downloads model.safetensors, an unused 4.9 GB copy.
+        folder = os.path.dirname(hf_hub_download("stabilityai/stable-audio-open-1.0", "model_index.json",
+                                                 local_files_only=True))
+        self.pipe = StableAudioPipeline.from_pretrained(folder, torch_dtype=torch.float16)
         self.pipe.to("cuda")
         self.pipe.set_progress_bar_config(disable=True)
 

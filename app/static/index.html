@@ -312,10 +312,10 @@ function renderEngines() {
 }
 
 function cardHtml(e) {
-  const state = installState(e), busy = !!e.job, size = (e.env ? e.env.bytes : 0) + e.weights.bytes;
+  const state = installState(e), busy = !!e.job, model = e.weights.bytes ? ` · ${gb(e.weights.bytes)} model` : "";
   const needConsent = e.consent_required && !e.consent_given;
-  const status = e.kind === "builtin" ? `<span class="chip ok">built in${size ? " · " + gb(size) : ""}</span>`
-    : state === "ready" ? `<span class="chip ok">installed · ${gb(size)}</span>`
+  const status = e.kind === "builtin" ? `<span class="chip ok">built in${model}</span>`
+    : state === "ready" ? `<span class="chip ok">installed${model}</span>`
     : state === "broken" ? `<span class="chip warn">incomplete</span>`
     : `<span class="chip">not installed</span>`;
   const lic = e.licenses.map(l => `<a class="chip ${l.consent ? (e.consent_given ? "ok" : "warn") : ""}" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.name)}</a>`).join("");
