@@ -61,7 +61,8 @@
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   .kv { display: grid; grid-template-columns: 84px 1fr; gap: 4px 10px; font-size: 13px; }
   .kv dt { color: var(--muted); }
-  .kv dd { margin: 0; }
+  .kv dd { margin: 0; min-width: 0; }
+  .kv dd .chip { white-space: normal; }
   .notice { font-size: 12px; color: var(--warn); }
   .muted { color: var(--muted); font-size: 12px; }
   .verify { font-size: 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -78,6 +79,8 @@
   .play label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
   .play label > * { color: var(--text); font-size: 14px; }
   @media (max-width: 720px) { .play { grid-template-columns: 1fr; } .grid { grid-template-columns: 1fr; } }
+  .switch { font-size: 13px; font-weight: 400; display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+  .card.off > :not(h3):not(.row) { opacity: .55; }
   .err { color: var(--bad); white-space: pre-wrap; }
 </style>
 </head>
@@ -252,11 +255,16 @@ function renderSys(s) {
   $("#banners").innerHTML = b.join("");
 }
 
-function stateChip(label, state, size) {
-  const cls = { complete: "ok", installed: "ok", present: "info", partial: "warn", missing: "bad", none: "", notinstalled: "bad" }[state] ?? "";
-  const text = { complete: "downloaded", present: "partly cached", partial: "partial", missing: "missing", none: "none needed", installed: "installed", notinstalled: "not installed" }[state] ?? state;
-  return `<span class="chip ${cls}">${label}: ${text}${size ? " · " + gb(size) : ""}</span>`;
+// One status per engine; users should not need to know that an add-on is an environment plus weights.
+//   ready | missing (nothing usable yet) | broken (only one of the two parts is complete)
+function installState(e) {
+  if (e.kind === "builtin") return "ready";
+  const weights = e.weights.state === "none" || e.weights.state === "complete";
+  if (!e.env.installed) return "missing";
+  return weights ? "ready" : "broken";
 }
+const canUninstall = (e) => e.kind === "worker" && (e.env.removable || e.weights.bytes > 0);
+const usable = (e) => e.enabled && installState(e) === "ready" && e.consent_given;
 
 // Replace only the cards whose markup changed, so polling never restarts an <audio> player
 // or swallows a click on a card that did not change.
@@ -274,64 +282,72 @@ function renderEngines() {
 }
 
 function cardHtml(e) {
-    const env = e.env;
-    const envChip = e.kind === "builtin" ? `<span class="chip ok">built in</span>`
-      : env.installed ? stateChip("Env", "installed", env.bytes) + (env.source === "image" ? `<span class="chip">from image</span>` : "")
-      : stateChip("Env", "notinstalled");
-    const wChip = stateChip("Weights", e.weights.state, e.weights.bytes);
-    const loaded = e.loaded ? `<span class="chip ok">loaded</span>` : `<span class="chip">not loaded</span>`;
-    const lic = e.licenses.map(l => `<a class="chip ${l.consent ? (e.consent_given ? "ok" : "warn") : ""}" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.name)}</a>`).join("");
-    const job = e.job;
-    const busy = !!job;
-    const installed = e.kind === "builtin" || env.installed;
-    const needConsent = e.consent_required && !e.consent_given;
-    const v = e.last_verify;
-    const btn = (id, label, cond, cls = "") => `<button class="${cls}" data-act="${id}" data-e="${e.name}" ${cond ? "" : "disabled"}>${label}</button>`;
-    return `<div class="card">
-      <h3>${esc(e.title)} <span class="chip">${e.kind === "builtin" ? "core" : "add-on"}</span>${e.enabled ? "" : `<span class="chip warn">disabled in ENGINES</span>`}</h3>
-      <div class="desc">${esc(e.description || "")}</div>
-      <div class="chips">${envChip}${wChip}${loaded}${e.voice_clone ? `<span class="chip info">voice clone</span>` : ""}</div>
-      <dl class="kv"><dt>Languages</dt><dd>${esc((e.languages || []).join(", ") || "per voice")}</dd>
-        <dt>License</dt><dd class="chips">${lic}${needConsent ? `<span class="chip warn">acceptance required</span>` : ""}</dd></dl>
-      ${e.notice ? `<div class="notice">${esc(e.notice)}</div>` : ""}
-      ${e.weights.note ? `<div class="muted">${esc(e.weights.note)}</div>` : ""}
-      ${busy ? `<div class="row"><span class="spinner"></span><span>${esc(job.action)} running…</span><button data-act="log" data-job="${job.id}">View log</button></div>` : ""}
-      ${v ? `<div class="verify"><span class="chip ok">verified</span><span class="muted">load ${v.load_seconds}s · ${v.audio_seconds}s audio in ${v.synth_seconds}s (RTF ${v.rtf})</span><audio controls src="${esc(v.url)}"></audio></div>` : ""}
-      <div class="row">
-        ${e.kind === "worker" ? btn("install", env.installed ? "Reinstall" : "Install", !busy && env.source !== "image", env.installed ? "" : "primary") : ""}
-        ${needConsent ? btn("consent", "Review license…", !busy, "primary") : ""}
-        ${e.weights.state !== "none" ? btn("weights", e.weights.state === "complete" ? "Re-check weights" : "Download weights", !busy && !needConsent && e.weights.state !== "none") : ""}
-        ${btn("verify", "Verify", !busy && installed && !needConsent && e.enabled, installed && !needConsent && e.weights.state !== "missing" && !v ? "primary" : "")}
-        ${e.kind === "worker" && e.loaded ? btn("unload", "Unload", !busy) : ""}
-        ${e.kind === "worker" && env.removable ? btn("rmenv", "Remove env", !busy, "danger") : ""}
-        ${e.weights.bytes > 0 ? btn("rmweights", "Delete weights", !busy, "danger") : ""}
-      </div>
-    </div>`;
+  const state = installState(e), busy = !!e.job, size = (e.env ? e.env.bytes : 0) + e.weights.bytes;
+  const needConsent = e.consent_required && !e.consent_given;
+  const status = e.kind === "builtin" ? `<span class="chip ok">built in${size ? " · " + gb(size) : ""}</span>`
+    : state === "ready" ? `<span class="chip ok">installed · ${gb(size)}</span>`
+    : state === "broken" ? `<span class="chip warn">incomplete</span>`
+    : `<span class="chip">not installed</span>`;
+  const lic = e.licenses.map(l => `<a class="chip ${l.consent ? (e.consent_given ? "ok" : "warn") : ""}" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.name)}</a>`).join("");
+  const v = e.last_verify;
+  const btn = (id, label, cls = "", off = false) => `<button class="${cls}" data-act="${id}" data-e="${e.name}" ${busy || off ? "disabled" : ""}>${label}</button>`;
+  const toggle = !e.allowed ? `<span class="chip warn">turned off by ENGINES</span>`
+    : `<label class="switch" title="Off: hidden from the API and MCP. Files are kept."><input type="checkbox" role="switch" data-toggle="${e.name}" ${e.enabled ? "checked" : ""}> ${e.enabled ? "Enabled" : "Disabled"}</label>`;
+  return `<div class="card${e.enabled ? "" : " off"}">
+    <h3>${esc(e.title)} <span class="grow"></span>${state === "ready" || !e.allowed ? toggle : ""}</h3>
+    <div class="desc">${esc(e.description || "")}</div>
+    <div class="chips">${status}${e.loaded ? `<span class="chip info">loaded</span>` : ""}${e.voice_clone ? `<span class="chip info">voice clone</span>` : ""}</div>
+    <dl class="kv"><dt>Languages</dt><dd>${esc((e.languages || []).join(", ") || "per voice")}</dd>
+      <dt>License</dt><dd class="chips">${lic}</dd></dl>
+    ${e.notice ? `<div class="notice">${esc(e.notice)}</div>` : ""}
+    ${busy ? `<div class="row"><span class="spinner"></span><span>${esc(e.job.action)} running…</span><button data-act="log" data-job="${e.job.id}">View log</button></div>` : ""}
+    ${v ? `<div class="verify"><span class="chip ok">tested</span><span class="muted">${v.audio_seconds}s of audio in ${v.synth_seconds}s</span><audio controls src="${esc(v.url)}"></audio></div>` : ""}
+    <div class="row">
+      ${state === "missing" ? btn("setup", "Install", "primary") : state === "broken" ? btn("setup", "Repair", "primary")
+        : needConsent ? btn("consent", "Accept license…", "primary") : ""}
+      ${state === "ready" ? btn("verify", "Test", v || needConsent ? "" : "primary", !usable(e)) : ""}
+      ${canUninstall(e) ? btn("uninstall", "Uninstall", "danger") : ""}
+    </div>
+  </div>`;
 }
+
+$("#engines").addEventListener("change", async (ev) => {
+  const name = ev.target.dataset.toggle;
+  if (!name) return;
+  try { await api(`/admin/engines/${name}/enabled`, { method: "POST", json: { enabled: ev.target.checked } }); }
+  catch (err) { ev.target.checked = !ev.target.checked; alert(err.message); }
+  refresh();
+});
 
 $("#engines").addEventListener("click", async (ev) => {
   const b = ev.target.closest("button[data-act]");
   if (!b) return;
   const name = b.dataset.e, act = b.dataset.act;
   const e = engines.find(x => x.name === name);
-  try {
-    if (act === "log") return openLog(b.dataset.job);
-    if (act === "consent") return openConsent(e);
-    if (act === "rmenv" && !confirm(`Remove the ${e.title} environment (${gb(e.env.bytes)})? You can reinstall it later.`)) return;
-    if (act === "rmweights" && !confirm(`Delete ${gb(e.weights.bytes)} of ${e.title} weights? They will be downloaded again when needed.`)) return;
-    const route = { install: ["POST", "install"], weights: ["POST", "weights"], verify: ["POST", "verify"],
-      unload: ["POST", "unload"], rmenv: ["DELETE", "env"], rmweights: ["DELETE", "weights"] }[act];
-    b.disabled = true;
-    const r = await api(`/admin/engines/${name}/${route[1]}`, { method: route[0] }).then(r => r.json());
-    if (r.id) openLog(r.id);
-  } catch (err) { alert(err.message); }
-  refresh();
+  if (act === "log") return openLog(b.dataset.job);
+  if (act === "consent" || (act === "setup" && e.consent_required && !e.consent_given)) return openConsent(e, act === "setup");
+  if (act === "uninstall") {
+    const size = (e.env.removable ? e.env.bytes : 0) + e.weights.bytes;
+    if (!confirm(`Uninstall ${e.title} and delete its model? This frees about ${gb(size)}, and installing it again means downloading it again.\n\nTo only hide it, switch it to Disabled instead. Cloned voices are kept.`)) return;
+  }
+  b.disabled = true;
+  await startJob(name, act);
 });
 
+async function startJob(name, act) {
+  try {
+    const [method, path] = { setup: ["POST", "/setup"], verify: ["POST", "/verify"], uninstall: ["DELETE", ""] }[act];
+    const job = await api(`/admin/engines/${name}${path}`, { method }).then(r => r.json());
+    if (act !== "uninstall") openLog(job.id);
+  } catch (err) { alert(err.message); }
+  refresh();
+}
+
 // ------------------------------------------------------------------ consent dialog
-let consentEngine = null;
-function openConsent(e) {
-  consentEngine = e;
+let consentEngine = null, consentInstalls = false;
+function openConsent(e, install) {
+  consentEngine = e; consentInstalls = install;
+  $("#c-ok").textContent = install ? "Accept and install" : "Accept";
   $("#c-title").textContent = `${e.title}: license terms`;
   $("#c-body").innerHTML = e.licenses.filter(l => l.consent).map(l =>
     `<div class="lic"><b>${esc(l.name)}</b><div class="muted" style="margin:4px 0">${esc(l.summary)}</div><a href="${esc(l.url)}" target="_blank" rel="noopener">Read the full terms ↗</a></div>`).join("") +
@@ -342,9 +358,10 @@ function openConsent(e) {
 $("#c-check").onchange = () => $("#c-ok").disabled = !$("#c-check").checked;
 $("#c-cancel").onclick = () => $("#consent").close();
 $("#c-ok").onclick = async () => {
+  $("#consent").close();
   try { await api(`/admin/engines/${consentEngine.name}/consent`, { method: "POST", json: { accept: true } }); }
-  catch (err) { alert(err.message); }
-  $("#consent").close(); refresh();
+  catch (err) { return alert(err.message); }
+  if (consentInstalls) await startJob(consentEngine.name, "setup"); else refresh();
 };
 
 // ------------------------------------------------------------------ job log
@@ -383,9 +400,9 @@ const MODEL_IDS = { qwen3: "qwen3-tts", kokoro: "kokoro", edge: "edge-tts", chat
   cosyvoice3: "cosyvoice3", f5: "f5-tts", piper: "piper", breezyvoice: "breezyvoice" };
 function fillEngineSelect() {
   const sel = $("#pg-engine"); const cur = sel.value;
-  const usable = engines.filter(e => e.enabled && (e.kind === "builtin" || e.env.installed) && e.consent_given);
-  sel.innerHTML = usable.map(e => `<option value="${e.name}">${esc(e.title)}</option>`).join("");
-  if (usable.some(e => e.name === cur)) sel.value = cur;
+  const ready = engines.filter(usable);
+  sel.innerHTML = ready.map(e => `<option value="${e.name}">${esc(e.title)}</option>`).join("");
+  if (ready.some(e => e.name === cur)) sel.value = cur;
   if (sel.value !== sel.dataset.loaded) loadVoices();
 }
 async function loadVoices() {
@@ -408,7 +425,7 @@ const fileB64 = (f) => new Promise((res, rej) => { const r = new FileReader(); r
 
 $("#pg-go").onclick = async () => {
   const name = $("#pg-engine").value;
-  if (!name) return alert("Install an engine first (Engines tab).");
+  if (!name) return alert("Install or enable an engine first (Engines tab).");
   const body = { model: MODEL_IDS[name], input: $("#pg-text").value, response_format: $("#pg-format").value,
     speed: Number($("#pg-speed").value) };
   if ($("#pg-voice").value) body.voice = $("#pg-voice").value;

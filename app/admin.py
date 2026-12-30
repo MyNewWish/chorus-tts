@@ -9,7 +9,9 @@ from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel
 
 from .config import settings
-from .manager import CATALOG, give_consent, manager, revoke_consent
+from .engines.worker import WorkerProcessEngine
+from .engines.worker import manager as workers
+from .manager import CATALOG, consent_given, give_consent, manager, revoke_consent
 from .service import service
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -21,6 +23,11 @@ def _entry(name: str):
     if name not in CATALOG:
         raise HTTPException(404, f"unknown engine '{name}'. Known: {list(CATALOG)}")
     return CATALOG[name]
+
+
+def _addon(name: str):
+    if _entry(name).kind != "worker":
+        raise HTTPException(400, f"{name} is built into the image; it cannot be installed or uninstalled")
 
 
 def _guard() -> None:
@@ -79,6 +86,40 @@ async def consent(name: str, body: Consent):
     return {"engine": name, "accepted": None}
 
 
+class Enabled(BaseModel):
+    enabled: bool
+
+
+@router.post("/engines/{name}/enabled")
+async def set_enabled(name: str, body: Enabled):
+    """Show or hide an engine in the REST API and MCP. Its files are kept."""
+    _guard()
+    _entry(name)
+    eng = service.engines.get(name)
+    if eng is None:
+        raise HTTPException(400, f"engine '{name}' is not listed in ENGINES")
+    manager.set_enabled(name, body.enabled)
+    if not body.enabled and isinstance(eng, WorkerProcessEngine):
+        await workers.stop_if_idle(eng)
+    return {"engine": name, "enabled": body.enabled}
+
+
+@router.post("/engines/{name}/setup")
+async def setup(name: str):
+    """Install an add-on: environment and weights in one job. Run it again to repair."""
+    _addon(name)
+    if not consent_given(name):
+        raise HTTPException(403, f"accept the license first (POST /admin/engines/{name}/consent)")
+    return _start(name, "install", lambda job: manager.setup(job, service.engines.get(name)))
+
+
+@router.delete("/engines/{name}")
+async def uninstall(name: str):
+    """Remove an add-on's environment and weights. License acceptance and cloned voices are kept."""
+    _addon(name)
+    return _start(name, "uninstall", lambda job: manager.uninstall(job, service.engines.get(name)))
+
+
 @router.post("/engines/{name}/install")
 async def install(name: str):
     _entry(name)
@@ -88,8 +129,6 @@ async def install(name: str):
 @router.post("/engines/{name}/weights")
 async def download_weights(name: str):
     _entry(name)
-    from .manager import consent_given
-
     if not consent_given(name):
         raise HTTPException(403, f"accept the license first (POST /admin/engines/{name}/consent)")
     return _start(name, "download", manager.download)
@@ -98,8 +137,8 @@ async def download_weights(name: str):
 @router.post("/engines/{name}/verify")
 async def verify(name: str):
     _entry(name)
-    if name not in service.engines:
-        raise HTTPException(400, f"engine '{name}' is not enabled (ENGINES)")
+    if reason := service.unavailable(name):
+        raise HTTPException(400, reason)
     return _start(name, "verify", lambda job: manager.verify(job, service))
 
 

@@ -24,7 +24,7 @@ To skip typing the `-f` flags, put `COMPOSE_FILE=docker-compose.yml;docker-compo
 
 * After editing `app/`, run `docker compose restart`; no rebuild is needed.
 * A worker picks up `workers/` edits the next time it starts.
-* Add-on envs installed from `/ui` live in the data volume, so they survive rebuilds. After editing a recipe in `scripts/engines/`, reinstall that engine from `/ui`.
+* Add-on envs installed from `/ui` live in the data volume, so they survive rebuilds. After editing a recipe in `scripts/engines/`, rebuild that env with `curl -X POST localhost:8000/admin/engines/<name>/install`; the weights are kept.
 * Rebuild only when you change the `Dockerfile` or `requirements.txt`.
 
 For the smoke tests and what counts as done, see [AGENTS.md → Verification](AGENTS.md#verification).

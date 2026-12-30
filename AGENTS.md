@@ -13,7 +13,7 @@ Requests flow **API/MCP → `TTSService` → Engine → audio encode**.
   - **Worker** (add-on): `chatterbox`, `indextts2`, `cosyvoice3`, `f5`, `piper` and `breezyvoice` each run in their own venv, because they pin incompatible torch/transformers versions. The default image ships **none** of them; users install them at runtime from `/ui` into `/data/envs/<env>` (source checkouts in `/data/src`). The `:full` image bakes them into `/opt/envs` and `/opt/src`. `app/manager.py` `env_dir()`/`src_dir()` look in `/data` first, then `/opt`.
     - Each one is a separate process: `workers/<name>_worker.py`, a stdlib HTTP server on `127.0.0.1:8100+i`, built on `workers/common.py`.
     - `WorkerProcessEngine` in `app/engines/worker.py` is the client. `WorkerManager` starts workers on demand, keeps at most `MAX_ACTIVE_WORKERS` GPU workers alive (LRU eviction), and stops idle ones.
-- **Engine manager**: `app/manager.py` holds `CATALOG` (per engine: licenses, weight repos, notices) and `EngineManager` (install, weight download, verify, removal as background jobs with log buffers). `app/admin.py` exposes it under `/admin` and serves `app/static/index.html` at `/ui` (one file, vanilla JS, no build step). An env counts as installed only when `$ENV/.chorus-installed` exists. Worker engines are always registered; `TTSService.build` refuses an engine that is not installed or whose license needs acceptance (`consent_given`: `/data/consent.json` or `ACCEPT_LICENSES`).
+- **Engine manager**: `app/manager.py` holds `CATALOG` (per engine: licenses, weight repos, notices) and `EngineManager` (install, weight download, verify, removal as background jobs with log buffers). `/ui` offers only four actions per engine: Install (`POST .../setup`, env plus weights, also repairs), Test (`.../verify`), Uninstall (`DELETE /admin/engines/<name>`) and Enable/Disable (`.../enabled`, stored in `/data/disabled.json`). The finer endpoints (`install`, `weights`, `env`, `unload`) are for scripts and development. `app/admin.py` exposes it under `/admin` and serves `app/static/index.html` at `/ui` (one file, vanilla JS, no build step). An env counts as installed only when `$ENV/.chorus-installed` exists. Worker engines are always registered; `TTSService.unavailable` is the one place that decides whether an engine can be used: it must be in `ENGINES`, enabled, installed, and have its license accepted where required (`consent_given`: `/data/consent.json` or `ACCEPT_LICENSES`).
 - Worker code runs **only inside its own venv**. Never import `app.*` from `workers/`, and never import a worker from `app/`. They share only the JSON protocol documented at the top of `workers/common.py`. Audio crosses that boundary as base64 float32 mono; reference clips cross as wav file paths under `/data/tmp/refs`.
 
 ## Invariants and gotchas
@@ -58,7 +58,7 @@ MSYS_NO_PATHCONV=1 docker run -d --name chorus-tts-test --gpus all -p 8000:8000 
 
 - Restart the container after editing `app/`. A worker picks up `workers/` edits the next time it starts.
 - The `chorus-tts-data` volume caches model weights, so keep it.
-- Add-on envs installed from `/ui` live in the volume, so they survive container rebuilds. After editing a recipe, reinstall that engine from `/ui` (or `POST /admin/engines/<name>/install`).
+- Add-on envs installed from `/ui` live in the volume, so they survive container rebuilds. After editing a recipe, rebuild its env with `POST /admin/engines/<name>/install` (`/ui` only installs what is missing).
 - Rebuild the image only when you change the Dockerfile or `requirements.txt`.
 
 ## Verification
@@ -66,7 +66,8 @@ MSYS_NO_PATHCONV=1 docker run -d --name chorus-tts-test --gpus all -p 8000:8000 
 A change is **done** when both smoke tests are green against a running container:
 
 - `python scripts/smoke_test.py http://localhost:8000 <out_dir>` must end with `ALL OK`. It covers the core engines, cloning, batch requests and MCP.
-- For every worker engine you touched: install it, download its weights and run Verify through `/admin` (or the `/ui` buttons); each job must end `succeeded`. Then `python scripts/smoke_extra.py http://localhost:8000 <out_dir> <engine...>` must end with `FAILURES: 0`. Engines that need license acceptance only run after someone accepts it; don't accept a license on the user's behalf.
+- For every worker engine you touched: run Install and Test in `/ui` (or `setup` and `verify` through `/admin`); each job must end `succeeded`. Then `python scripts/smoke_extra.py http://localhost:8000 <out_dir> <engine...>` must end with `FAILURES: 0`. Engines that need license acceptance only run after someone accepts it; don't accept a license on the user's behalf.
+- After changing the engine manager, `/admin` or MCP tool descriptions: `python scripts/smoke_admin.py http://localhost:8000` must end with `ALL OK`. It uninstalls and reinstalls Piper, so Piper's license must already be accepted.
 - Check `docker logs chorus-tts-test` for tracebacks. After a batching change, also check that the logged `qwen3 ... batch=N` sizes are greater than 1.
 
 Write test output (wav/mp3) to a scratch directory, never into the repo.
@@ -80,8 +81,8 @@ Write test output (wav/mp3) to a scratch directory, never into the repo.
    - Add a `WorkerSpec` in `app/engines/worker.py` with `languages`, `license`, `clone`, `instructions` and `cwd`.
    - Add the `model` aliases to `MODEL_ALIASES` and `PUBLIC_MODEL_NAMES` in `app/service.py`.
    - Add the engine name to the `ENGINES` default in `app/config.py` and `docker-compose.yml`.
-   - Add an `EngineEntry` to `CATALOG` in `app/manager.py` with its licenses, weight repos and a sample sentence.
-5. **Surface it.** Update the MCP tool docstrings that list model names (`app/mcp_server.py`), the README engine table and license line, and `TEXT`/`CLONE` in `scripts/smoke_extra.py`.
+   - Add an `EngineEntry` to `CATALOG` in `app/manager.py` with its licenses, weight repos, a sample sentence, and `extras` for anything it downloads outside those repos, so Uninstall removes it.
+5. **Surface it.** Add its `options` to `OPTION_HINTS` in `app/mcp_server.py` if it has any (model names in the MCP tool descriptions fill in by themselves), then update the README engine table and license line, and `TEXT`/`CLONE` in `scripts/smoke_extra.py`.
 6. **Verify** as described in Verification, running `smoke_extra.py` with the new engine's name.
 
 ## Status
@@ -89,5 +90,5 @@ Write test output (wav/mp3) to a scratch directory, never into the repo.
 - Verified on an RTX 4080 SUPER: Qwen3, Kokoro, Edge, cloning (one-off and saved), batching (JSON and zip) and MCP.
 - Verified through the engine manager (install, weights, verify) and `smoke_extra.py`: all six add-ons.
 - Chatterbox sometimes adds a second or two of babble after the sentence. It depends on the seed, not on the Python version.
-- Not covered by a smoke test: the model/language listing endpoints (`/v1/models`, `/v1/models/{id}`, `/v1/audio/languages`, MCP `list_models`).
+- Not covered by a smoke test: `/v1/audio/languages`.
 - Not exercised: `API_KEY` auth and `QWEN_ENABLE_DESIGN`.

@@ -96,12 +96,11 @@ The server starts again by itself after a reboot. Weights, saved voices and inst
 
 Open **http://localhost:8555/ui**. The tabs are:
 
-* **Engines:** every engine with its status (installed, weights downloaded, loaded) and license.
-  * **Install** sets up an add-on engine. It takes 2–10 minutes and shows a live log.
-  * **Review license…** shows the terms of engines whose license you must accept first (see [Licenses](#licenses)).
-  * **Download weights** fetches the model now instead of on first use. No Hugging Face account is needed.
-  * **Verify** loads the engine, speaks a sample sentence and plays it back.
-  * **Unload**, **Remove env** and **Delete weights** free GPU memory and disk.
+* **Engines:** every engine with its status, size and license.
+  * **Install** sets up an add-on engine and downloads its model, with a live log. If its license needs acceptance, you're asked first (see [Licenses](#licenses)). No Hugging Face account is needed. If a download is interrupted, the button becomes **Repair**.
+  * **Test** loads the engine, speaks a sample sentence and lets you play it back.
+  * **Enabled / Disabled** shows or hides an engine in the API and MCP right away. Its files stay on disk.
+  * **Uninstall** deletes an add-on and its model to free disk space. Your cloned voices are kept.
 * **Playground:** pick any installed engine and type text. You can choose a voice, style instructions and speed, or upload a reference clip to clone a voice.
 * **Connect:** ready-to-paste setup for Claude Code, Claude Desktop, Cursor, VS Code and curl, with a **Test connection** button.
 
@@ -241,7 +240,7 @@ Then run `docker compose up -d` again. With `docker run`, pass each setting as `
 | `API_KEY` | – | Require this key on the API, `/admin` and MCP |
 | `PUBLIC_BASE_URL` | `http://localhost:<port>` with Compose; none otherwise (links are then relative) | Address clients use to reach the server (for audio links) |
 | `DEFAULT_ENGINE` | `qwen3` | Engine used for `tts-1` and other OpenAI model names |
-| `ENGINES` | all nine | Engines to enable |
+| `ENGINES` | all nine | Engines that may be used. `/ui` can switch these on and off, but not add others |
 | `QWEN_MODEL_SIZE` | `1.7B` | `1.7B` or `0.6B` (less VRAM, slightly lower quality) |
 | `QWEN_ENABLE_DESIGN` | `false` | Also load Qwen3 VoiceDesign (describe a new voice in words) |
 | `PRELOAD_ENGINES` | `qwen3,kokoro,edge` | Engines loaded at startup; the rest load on first use |
@@ -315,7 +314,7 @@ To see what the server is doing, run `docker logs -f chorus-tts`.
 | `could not select device driver "nvidia"` or no GPU in `nvidia-smi` | **Windows:** update the NVIDIA driver, run `wsl --update`, then restart Docker Desktop. **Linux:** install the NVIDIA Container Toolkit, run `sudo nvidia-ctk runtime configure --runtime=docker` and restart Docker. |
 | `/health` isn't ready for a long time | The first start downloads about 10 GB. Watch `docker logs -f chorus-tts`. |
 | `port is already allocated` | Something else uses port 8555. Set `CHORUS_PORT=9000` in `.env` (or use `-p 9000:8000` with `docker run`). |
-| An engine returns "not installed" | Install it from the **Engines** tab in `/ui`. If it needs a license, accept it there first. |
+| An engine returns "not installed" or "disabled", or is missing from the model list | Install or enable it in the **Engines** tab in `/ui`. |
 | Out of GPU memory | Set `QWEN_MODEL_SIZE=0.6B` and keep `MAX_ACTIVE_WORKERS=1`. If you don't use Kokoro, remove it from `PRELOAD_ENGINES` so it loads only when needed. |
 | Audio links from MCP don't open | Set `PUBLIC_BASE_URL` to the address your client uses to reach the server. |
 

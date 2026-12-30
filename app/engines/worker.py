@@ -154,6 +154,12 @@ class WorkerManager:
                             log.info("stopping idle worker %s", w.name)
                             await w.stop()
 
+    async def stop_if_idle(self, w: "WorkerProcessEngine") -> None:
+        """Free the GPU now, unless a request is running (then the idle loop stops it later)."""
+        async with self._lock:
+            if w.running and w.inflight == 0:
+                await w.stop()
+
     async def shutdown(self) -> None:
         for w in self.workers.values():
             await w.stop()
