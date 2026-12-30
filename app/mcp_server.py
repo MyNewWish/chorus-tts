@@ -229,7 +229,7 @@ async def generate_sound_effect(
 
     Args:
         prompt: The sound, in English, e.g. "heavy rain on a tin roof with distant thunder".
-        duration: Length in seconds.
+        duration: Length in seconds, at least 1.
         model: One of: <SOUND_MODELS>. Leave it out for the default.
         seed: Repeat a sound you got before; the result contains the seed that was used.
         negative_prompt: What to avoid, e.g. "music, voices".

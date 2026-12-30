@@ -107,7 +107,7 @@
     <div class="play">
       <label>Engine <select id="pg-engine"></select></label>
       <label data-for="speech">Voice <select id="pg-voice"></select></label>
-      <label data-for="sound" hidden>Seconds <input type="number" id="pg-duration" min="0.5" step="0.5" value="5"></label>
+      <label data-for="sound" hidden>Seconds <input type="number" id="pg-duration" min="1" step="0.5" value="5"></label>
       <label class="full"><span id="pg-text-label">Text</span> <textarea id="pg-text" rows="4">Hello! This is chorus TTS, many engines with one voice.</textarea></label>
       <label data-for="speech">Language (optional) <input type="text" id="pg-lang" placeholder="en, zh, ja, Auto…"></label>
       <label>Format <select id="pg-format"><option>mp3</option><option>wav</option><option>opus</option><option>flac</option></select></label>
@@ -197,7 +197,7 @@
 </dialog>
 
 <dialog id="logdlg" style="max-width:900px">
-  <div class="row"><h2 id="l-title" style="flex:1">Job</h2><span id="l-status"></span><button id="l-close">Close</button></div>
+  <div class="row"><h2 id="l-title" style="flex:1">Job</h2><span id="l-status"></span><button id="l-cancel" hidden>Cancel job</button><button id="l-close">Close</button></div>
   <pre class="log" id="l-log"></pre>
 </dialog>
 
@@ -331,7 +331,7 @@ function cardHtml(e) {
       <dt>License</dt><dd class="chips">${lic}</dd></dl>
     ${e.notice ? `<div class="notice">${esc(e.notice)}</div>` : ""}
     ${e.env && e.env.shared_with.length ? `<div class="muted">Shares its program files with ${esc(e.env.shared_with.join(", "))}.</div>` : ""}
-    ${busy ? `<div class="row"><span class="spinner"></span><span>${esc(e.job.action)} running…</span><button data-act="log" data-job="${e.job.id}">View log</button></div>` : ""}
+    ${busy ? `<div class="row"><span class="spinner"></span><span>${esc(e.job.action)} running…</span><button data-act="log" data-job="${e.job.id}">View log</button>${e.job.action === "uninstall" ? "" : `<button data-act="cancel" data-job="${e.job.id}">Cancel</button>`}</div>` : ""}
     ${v ? `<div class="verify"><span class="chip ok">tested</span><span class="muted">${v.audio_seconds}s of audio in ${v.synth_seconds}s</span><audio controls src="${esc(v.url)}"></audio></div>` : ""}
     <div class="row">
       ${state === "missing" ? btn("setup", "Install", "primary") : state === "broken" ? btn("setup", "Repair", "primary")
@@ -356,6 +356,7 @@ $("#tab-engines").addEventListener("click", async (ev) => {
   const name = b.dataset.e, act = b.dataset.act;
   const e = engines.find(x => x.name === name);
   if (act === "log") return openLog(b.dataset.job);
+  if (act === "cancel") { b.disabled = true; return cancelJob(b.dataset.job); }
   if (act === "consent" || (act === "setup" && (e.consent_required && !e.consent_given || e.gated && !(sysInfo && sysInfo.hf_token)))) return openConsent(e, act === "setup");
   if (act === "uninstall") {
     const size = (e.env.removable ? e.env.bytes : 0) + e.weights.bytes;
@@ -419,14 +420,21 @@ $("#c-ok").onclick = async () => {
 
 // ------------------------------------------------------------------ job log
 let logTimer = null;
+async function cancelJob(id) {
+  try { await api(`/admin/jobs/${id}/cancel`, { method: "POST" }); } catch (err) { alert(err.message); }
+  refresh();
+}
 async function openLog(id) {
+  $("#l-cancel").hidden = true; $("#l-cancel").disabled = false;
+  $("#l-cancel").onclick = () => { $("#l-cancel").disabled = true; cancelJob(id); };
   $("#logdlg").showModal();
   const tick = async () => {
     try {
       const j = await api(`/admin/jobs/${id}?tail=1000`).then(r => r.json());
       $("#l-title").textContent = `${j.engine}: ${j.action}`;
       $("#l-status").innerHTML = j.status === "running" ? `<span class="spinner"></span>` :
-        `<span class="chip ${j.status === "succeeded" ? "ok" : "bad"}">${esc(j.status)}</span>`;
+        `<span class="chip ${j.status === "succeeded" ? "ok" : j.status === "failed" ? "bad" : ""}">${esc(j.status)}</span>`;
+      $("#l-cancel").hidden = j.status !== "running" || j.action === "uninstall";
       const pre = $("#l-log"); const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
       pre.textContent = j.log.join("\n") + (j.error ? `\n\n${j.error}` : "");
       if (atBottom) pre.scrollTop = pre.scrollHeight;
@@ -442,7 +450,7 @@ async function loadJobs() {
     const j = await api("/admin/jobs").then(r => r.json());
     $("#jobs").innerHTML = j.data.length ? `<div class="card">${j.data.map(x => `<div class="row" style="justify-content:space-between;border-bottom:1px solid var(--line);padding:6px 0">
       <span><b>${esc(x.engine)}</b> · ${esc(x.action)} · <span class="muted">${new Date(x.started * 1000).toLocaleString()}</span></span>
-      <span class="row"><span class="chip ${x.status === "succeeded" ? "ok" : x.status === "failed" ? "bad" : "info"}">${esc(x.status)}</span><button data-job="${x.id}">Log</button></span></div>`).join("")}</div>`
+      <span class="row"><span class="chip ${x.status === "succeeded" ? "ok" : x.status === "failed" ? "bad" : x.status === "running" ? "info" : ""}">${esc(x.status)}</span><button data-job="${x.id}">Log</button></span></div>`).join("")}</div>`
       : `<p class="muted">No jobs yet.</p>`;
     $("#jobs").querySelectorAll("button[data-job]").forEach(b => b.onclick = () => openLog(b.dataset.job));
   } catch (err) { $("#jobs").innerHTML = `<p class="err">${esc(err.message)}</p>`; }

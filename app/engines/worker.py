@@ -91,11 +91,11 @@ SPECS: dict[str, WorkerSpec] = {
         license="GPL-3.0 (voices vary)", dynamic_languages=True),
     "stable-audio-3-sfx": WorkerSpec(
         "stable-audio-3-sfx", "stableaudio", "stableaudio_worker.py", gpu=True, clone=False, kind="sound",
-        max_seconds=120, description="Stable Audio 3 Small-SFX: sound effects from a text prompt, 44.1 kHz stereo",
+        gpu_gb=1.7, max_seconds=120, description="Stable Audio 3 Small-SFX: sound effects from a text prompt, 44.1 kHz stereo",
         languages=("en",), license="Stability AI Community License"),
     "stable-audio-open": WorkerSpec(
         "stable-audio-open", "stableaudio", "stableaudio_worker.py", gpu=True, clone=False, kind="sound",
-        max_seconds=47, description="Stable Audio Open 1.0: sound effects and short music loops from a text "
+        gpu_gb=2.9, max_seconds=47, description="Stable Audio Open 1.0: sound effects and short music loops from a text "
                                     "prompt, 44.1 kHz stereo",
         languages=("en",), license="Stability AI Community License"),
 }
@@ -195,6 +195,7 @@ class WorkerManager:
         self.workers: dict[str, "WorkerProcessEngine"] = {}
         self._pending: dict[str, collections.deque[_Job]] = {}
         self._busy: set[str] = set()              # engines with a call in progress
+        self._current: dict[str, list[_Job]] = {}  # and the jobs in that call
         self._lock = asyncio.Lock()               # one start / stop / park / unpark at a time
         self._tasks: set[asyncio.Task] = set()
 
@@ -250,6 +251,7 @@ class WorkerManager:
                     n += len(job.items)
             if not jobs:
                 return
+            self._current[w.name] = jobs
             await self._make_ready(w)
             results = await w.call([it for job in jobs for it in job.items]) if n else []
             at = 0
@@ -262,6 +264,7 @@ class WorkerManager:
                 if not job.future.done():
                     job.future.set_exception(e)
         finally:
+            self._current.pop(w.name, None)
             w.last_used = time.time()
             try:
                 if not self._pending[w.name] and settings.gpu_idle_seconds == 0:
@@ -282,6 +285,8 @@ class WorkerManager:
                     await self._leave_gpu(min((x for x in others if x.name not in self._busy),
                                               key=lambda x: x.last_used))
                 await self._wait_for_gpu(w)
+            if self._abandoned(w):
+                raise RuntimeError("cancelled")
             if w.running:
                 try:
                     await w.unpark()
@@ -296,7 +301,7 @@ class WorkerManager:
         """Other programs use this GPU too: wait a while for room instead of failing halfway."""
         deadline = time.monotonic() + settings.gpu_wait_seconds
         need = w.gpu_bytes + self.GPU_HEADROOM
-        while (mem := await gpu_memory()) and mem[0] < need:
+        while not self._abandoned(w) and (mem := await gpu_memory()) and mem[0] < need:
             if time.monotonic() > deadline:
                 raise BusyError(f"the GPU is busy: {w.name} needs about {need / 1e9:.1f} GB, "
                                 f"{mem[0] / 1e9:.1f} GB is free")
@@ -342,6 +347,15 @@ class WorkerManager:
         """Stop it now, even if that fails a running request."""
         async with self._lock:
             await w.stop()
+
+    def _abandoned(self, w: "WorkerProcessEngine") -> bool:
+        jobs = self._current.get(w.name)
+        return bool(jobs) and all(j.future.cancelled() for j in jobs)
+
+    def abandon(self, w: "WorkerProcessEngine") -> None:
+        """After cancelling a request: stop the engine if it is working (or loading) for nobody else."""
+        if self._abandoned(w):
+            w.kill()
 
     async def stop_if_idle(self, w: "WorkerProcessEngine") -> None:
         """Free its memory now, unless a request is running (then the idle loop stops it later)."""
@@ -407,8 +421,8 @@ class WorkerProcessEngine(Engine):
         self.proc = await asyncio.create_subprocess_exec(
             str(py), str(script), "--port", str(self.port),
             cwd=wenv["cwd"], env=wenv["env"])
-        deadline = time.time() + settings.worker_start_timeout
-        while time.time() < deadline:
+        deadline = time.monotonic() + settings.worker_start_timeout
+        while time.monotonic() < deadline:
             if self.proc.returncode is not None:
                 self.proc = None
                 raise RuntimeError(f"worker {self.name} exited during startup (see container logs)")
@@ -437,6 +451,12 @@ class WorkerProcessEngine(Engine):
         (await self._client.post("/unpark")).raise_for_status()
         self._on_gpu = True
         log.info("%s back on the GPU in %.1fs", self.name, time.time() - t0)
+
+    def kill(self) -> None:
+        """End the process without waiting for it or for the manager's lock, even while it is loading."""
+        if self.running:
+            log.info("killing worker %s: its request was cancelled", self.name)
+            self.proc.kill()  # type: ignore[union-attr]
 
     async def stop(self) -> None:
         self._on_gpu = False

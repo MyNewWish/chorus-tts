@@ -204,6 +204,20 @@ async def list_jobs():
     return {"data": [j.as_dict(tail=0) for j in reversed(list(manager.jobs.values()))]}
 
 
+@router.post("/jobs/{job_id}/cancel")
+async def cancel_job(job_id: str):
+    """Stop a running install, download or test."""
+    _guard()
+    job = manager.jobs.get(job_id)
+    if job is None:
+        raise HTTPException(404, "job not found")
+    try:
+        await manager.cancel(job)
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+    return job.as_dict()
+
+
 @router.get("/jobs/{job_id}")
 async def get_job(job_id: str, tail: int = 300):
     job = manager.jobs.get(job_id)

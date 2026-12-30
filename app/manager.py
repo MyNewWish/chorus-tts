@@ -13,6 +13,8 @@ import json
 import logging
 import os
 import shutil
+import signal
+import sys
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -52,6 +54,11 @@ class Weights:
     def marker(self) -> Path:
         """Written when a download has finished."""
         return MODELS_DIR / ".complete" / (self.repo.replace("/", "--") + ".json")
+
+    def unfinished(self) -> Path:
+        """Exists from the start of a download until it succeeds. A refused or interrupted download can
+        leave a few complete files (a gated repo still serves its LICENSE), so files alone prove nothing."""
+        return self.marker().with_suffix(".unfinished")
 
 
 @dataclass(frozen=True)
@@ -250,7 +257,7 @@ def _sharing(e: EngineEntry) -> list[str]:
 
 def weights_ready(w: Weights) -> bool:
     p = w.path()
-    return p.is_dir() and (w.marker().exists() or _cache_complete(p))
+    return p.is_dir() and not w.unfinished().exists() and (w.marker().exists() or _cache_complete(p))
 
 
 def src_dir(src: str) -> Path:
@@ -296,7 +303,8 @@ class Job:
     id: str
     engine: str
     action: str
-    status: str = "running"               # running | succeeded | failed
+    status: str = "running"               # running | succeeded | failed | cancelled
+    task: asyncio.Task | None = None
     started: float = field(default_factory=time.time)
     finished: float | None = None
     log: collections.deque = field(default_factory=lambda: collections.deque(maxlen=3000))
@@ -318,6 +326,22 @@ async def _stop(name: str) -> None:
 
     if (w := workers.workers.get(name)) is not None and w.running:
         await workers.stop(w)
+
+
+async def _kill(proc: asyncio.subprocess.Process) -> None:
+    """Kill a process started with start_new_session=True, and everything it started."""
+    if proc.returncode is None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        await proc.wait()
+
+
+def _drop_partial_files(path: Path) -> None:
+    """huggingface_hub does not resume these; without this they would stay on disk forever."""
+    for f in list(path.rglob("*.incomplete")):  # list first: deleting while listing skips files
+        f.unlink(missing_ok=True)
 
 
 class EngineManager:
@@ -422,6 +446,9 @@ class EngineManager:
                 job.result = await coro_fn(job)
                 job.status = "succeeded"
                 job.write(f"✔ {action} finished")
+            except asyncio.CancelledError:
+                job.status = "cancelled"
+                job.write(f"{action} cancelled")
             except Exception as e:  # noqa: BLE001
                 job.status, job.error = "failed", f"{type(e).__name__}: {e}"
                 job.write(f"✘ {action} failed: {job.error}")
@@ -435,8 +462,17 @@ class EngineManager:
                         break
                     self.jobs.pop(oldest)
 
-        asyncio.create_task(runner())
+        job.task = asyncio.create_task(runner())
         return job
+
+    async def cancel(self, job: Job) -> None:
+        """Stop a running job. Finished files of a download are kept, so installing again continues."""
+        if job.status != "running" or job.task is None:
+            raise ValueError("this job is not running")
+        if job.action == "uninstall":
+            raise ValueError("an uninstall cannot be cancelled")
+        job.task.cancel()
+        await asyncio.wait({job.task}, timeout=30)
 
     # ---------------------------------------------------------------- actions
     async def install(self, job: Job, engine) -> dict:
@@ -452,13 +488,19 @@ class EngineManager:
                "UV_PYTHON_PREFERENCE": "only-managed", "VIRTUAL_ENV": ""}
         job.write(f"$ bash {script}")
         proc = await asyncio.create_subprocess_exec(
-            "bash", str(script), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, env=env)
+            "bash", str(script), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, env=env,
+            start_new_session=True)
         assert proc.stdout is not None
-        async for raw in proc.stdout:
-            job.write(raw.decode(errors="replace"))
-        rc = await proc.wait()
+        rc = None
+        try:
+            async for raw in proc.stdout:
+                job.write(raw.decode(errors="replace"))
+            rc = await proc.wait()
+        finally:
+            if rc != 0:
+                await _kill(proc)
+                await asyncio.to_thread(shutil.rmtree, RUNTIME_ENVS / e.env, True)  # type: ignore[operator]
         if rc != 0:
-            shutil.rmtree(RUNTIME_ENVS / e.env, ignore_errors=True)  # type: ignore[operator]
             raise RuntimeError(f"install script exited with code {rc}")
         if engine is not None:
             engine.reset_cache()
@@ -471,16 +513,15 @@ class EngineManager:
         if not e.weights:
             job.write("nothing to pre-download: " + (e.weights_note or e.notice or "no local weights"))
             return {}
-        from huggingface_hub import snapshot_download
-        from huggingface_hub.errors import HfHubHTTPError
-
-        loop = asyncio.get_running_loop()
         workers = settings.hf_download_workers
 
         async def fetch(w: Weights) -> None:
             # Files within a repo download max_workers at a time; with hf_xet installed, large
             # files are also fetched as parallel chunks. All repos of an engine run concurrently.
             target = w.path()
+            w.unfinished().parent.mkdir(parents=True, exist_ok=True)
+            w.unfinished().touch()
+            await asyncio.to_thread(_drop_partial_files, target)
             job.write(f"downloading {w.repo}" + (f" ({', '.join(w.allow_patterns)})" if w.allow_patterns else "")
                       + f" -> {target}")
             kwargs = {"repo_id": w.repo, "max_workers": workers}
@@ -488,18 +529,11 @@ class EngineManager:
                 kwargs["allow_patterns"] = list(w.allow_patterns)
             if w.local_dir:
                 kwargs["local_dir"] = str(target)
-
-            def get() -> None:
-                try:
-                    snapshot_download(**kwargs)
-                except HfHubHTTPError as ex:
-                    if getattr(ex.response, "status_code", None) not in (401, 403):
-                        raise
-                    raise PermissionError(
-                        f"Hugging Face refused access to {w.repo}. Accept its terms at https://huggingface.co/{w.repo} "
-                        "and check that your token belongs to the same account and can read gated models") from None
-
-            fut = loop.run_in_executor(None, get)
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "app.fetch", json.dumps(kwargs), cwd=Path(__file__).parents[1],
+                env={**os.environ, "HF_HUB_DISABLE_PROGRESS_BARS": "1"}, stderr=asyncio.subprocess.PIPE,
+                start_new_session=True)
+            fut = asyncio.ensure_future(proc.communicate())
             # Progress counts the xet chunk cache too (shared by concurrent repos, so the rate is
             # approximate when an engine has several repos).
             def seen() -> int:
@@ -507,20 +541,38 @@ class EngineManager:
 
             start = last = seen()
             t_last = time.time()
-            while not fut.done():
-                await asyncio.wait({fut}, timeout=5)
-                now_b, now_t = seen(), time.time()
-                rate = (now_b - last) / max(now_t - t_last, 1e-6)
-                last, t_last = now_b, now_t
-                if not fut.done():
-                    job.write(f"  {w.repo}: {(now_b - start) / 1e9:.2f} GB fetched, {rate / 1e6:.0f} MB/s")
-            await fut
-            w.marker().parent.mkdir(parents=True, exist_ok=True)
+            try:
+                while not fut.done():
+                    await asyncio.wait({fut}, timeout=5)
+                    now_b, now_t = seen(), time.time()
+                    rate = (now_b - last) / max(now_t - t_last, 1e-6)
+                    last, t_last = now_b, now_t
+                    if not fut.done():
+                        job.write(f"  {w.repo}: {(now_b - start) / 1e9:.2f} GB fetched, {rate / 1e6:.0f} MB/s")
+            finally:
+                if not fut.done():  # cancelled
+                    await _kill(proc)
+                    await fut
+                if proc.returncode != 0:
+                    await asyncio.to_thread(_drop_partial_files, target)
+            if proc.returncode == 3:
+                raise PermissionError(
+                    f"Hugging Face refused access to {w.repo}. Accept its terms at https://huggingface.co/{w.repo} "
+                    "and check that your token belongs to the same account and can read gated models")
+            if proc.returncode != 0:
+                reason = fut.result()[1].decode(errors="replace").strip().splitlines() or ["unknown error"]
+                raise RuntimeError(f"could not download {w.repo}: {reason[-1]}")
             w.marker().write_text(json.dumps({"repo": w.repo, "at": time.time()}), "utf-8")
+            w.unfinished().unlink(missing_ok=True)
             job.write(f"  {w.repo}: done, {_du(target) / 1e9:.2f} GB")
 
         t0 = time.time()
-        await asyncio.gather(*(fetch(w) for w in e.weights))
+        try:  # unlike gather, a TaskGroup stops the other downloads and waits for their cleanup
+            async with asyncio.TaskGroup() as group:
+                for w in e.weights:
+                    group.create_task(fetch(w))
+        except* Exception as errors:
+            raise errors.exceptions[0] from None
         job.write(f"all weights downloaded in {time.time() - t0:.0f}s "
                   f"(hf_xet {'on' if _has_xet() else 'off'}, {workers} parallel files per repo)")
         if e.weights_note:
@@ -568,14 +620,24 @@ class EngineManager:
         return {"freed_bytes": freed}
 
     async def verify(self, job: Job, service) -> dict:
-        from .schemas import SoundRequest, SpeechRequest
-
         e = CATALOG[job.engine]
         if not consent_given(e.name):
             raise PermissionError("license consent required before running this engine")
         public = __import__("app.service", fromlist=["PUBLIC_MODEL_NAMES"]).PUBLIC_MODEL_NAMES[e.name]
         job.write(f"loading {e.name} (the first load can download auxiliary models and take minutes)")
         t0 = time.time()
+        try:
+            return await self._verify(job, service, e, public, t0)
+        except asyncio.CancelledError:
+            from .engines.worker import manager as workers
+
+            if e.name in workers.workers:
+                workers.abandon(workers.workers[e.name])
+            raise
+
+    async def _verify(self, job: Job, service, e: EngineEntry, public: str, t0: float) -> dict:
+        from .schemas import SoundRequest, SpeechRequest
+
         await service.engines[e.name].load()
         load_s = time.time() - t0
         job.write(f"loaded in {load_s:.1f}s; generating: {e.sample!r}")
@@ -624,6 +686,7 @@ class EngineManager:
             freed += _du(p)
             await asyncio.to_thread(shutil.rmtree, p, True)
             w.marker().unlink(missing_ok=True)
+            w.unfinished().unlink(missing_ok=True)
         self._set_verify(name, None)
         return {"freed_bytes": freed}
 

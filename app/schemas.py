@@ -46,7 +46,7 @@ class SoundRequest(BaseModel):
 
     prompt: str = Field(..., description="The sound to generate, in English, e.g. 'glass shattering on a stone floor'")
     model: str | None = Field(None, description="stable-audio-3-sfx (default) or stable-audio-open")
-    duration: float = Field(5.0, ge=0.5, description="Seconds; at most 120 for stable-audio-3-sfx and 47 for "
+    duration: float = Field(5.0, ge=1, description="Seconds, at least 1 (shorter clips come out as noise); at most 120 for stable-audio-3-sfx and 47 for "
                             "stable-audio-open")
     seed: int | None = Field(None, ge=0, lt=2**32, description="Same seed and settings, same sound. Random when "
                              "omitted; the one used is returned")

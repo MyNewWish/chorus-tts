@@ -101,7 +101,7 @@ The server starts again by itself after a reboot. Weights, saved voices and inst
 Open **http://localhost:8555/ui**. The tabs are:
 
 * **Engines:** every engine with its status, size and license.
-  * **Install** sets up an engine and downloads its model, with a live log. If its license needs acceptance, you're asked first (see [Licenses](#licenses)). Only the two Stable Audio models need a free Hugging Face account; the page walks you through it (see [Sound effects](#sound-effects)). If a download is interrupted, the button becomes **Repair**.
+  * **Install** sets up an engine and downloads its model, with a live log. If its license needs acceptance, you're asked first (see [Licenses](#licenses)). Only the two Stable Audio models need a free Hugging Face account; the page walks you through it (see [Sound effects](#sound-effects)). If a download is interrupted, the button becomes **Repair**. **Cancel** stops a running install or test.
   * **Test** loads the engine, generates a sample and lets you play it back.
   * **Enabled / Disabled** shows or hides an engine in the API and MCP right away. Its files stay on disk.
   * **Uninstall** deletes an engine and its model to free disk space. Your cloned voices are kept.
@@ -219,7 +219,7 @@ curl localhost:8555/v1/audio/sound-effects/batch -H 'content-type: application/j
   ]}' -o sounds.zip
 ```
 
-Fields: `prompt`, `model` (default `stable-audio-3-sfx`), `duration` in seconds (default 5), `seed`, `negative_prompt` (what to avoid), `response_format` (`mp3`, `opus`, `aac`, `flac`, `wav`) and `options` (`steps`, `cfg_scale`). The seed that was used is in the `X-Seed` header, or in each batch result.
+Fields: `prompt`, `model` (default `stable-audio-3-sfx`), `duration` in seconds (at least 1, default 5), `seed`, `negative_prompt` (what to avoid), `response_format` (`mp3`, `opus`, `aac`, `flac`, `wav`) and `options` (`steps`, `cfg_scale`). The seed that was used is in the `X-Seed` header, or in each batch result.
 
 ### List models, languages and voices
 
