@@ -21,6 +21,8 @@ services:
       MAX_QUEUE: ${MAX_QUEUE:-100}                       # requests that may wait; more get "busy, try again"
       MAX_BATCH_SIZE: ${MAX_BATCH_SIZE:-8}
       BATCH_WAIT_MS: ${BATCH_WAIT_MS:-30}
+      ASR_MAX_MINUTES: ${ASR_MAX_MINUTES:-240}           # longest recording to transcribe
+      ASR_MAX_UPLOAD_MB: ${ASR_MAX_UPLOAD_MB:-2048}      # largest file to transcribe
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:${CHORUS_PORT:-8555}}  # how clients reach the server (file links)
       API_KEY: ${API_KEY:-}                              # set to require Bearer auth on /v1, /admin and /mcp
       ADMIN_ENABLED: ${ADMIN_ENABLED:-true}              # false makes /ui read-only (no installs/downloads)

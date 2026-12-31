@@ -69,6 +69,10 @@ class Settings:
     max_batch_items: int = int(os.getenv("MAX_BATCH_ITEMS", "64"))  # per HTTP batch request
     max_input_chars: int = int(os.getenv("MAX_INPUT_CHARS", "8000"))
 
+    # Speech to text
+    asr_max_minutes: float = float(os.getenv("ASR_MAX_MINUTES", "240"))      # longest recording
+    asr_max_upload_mb: int = int(os.getenv("ASR_MAX_UPLOAD_MB", "2048"))     # largest file
+
     # Kokoro
     kokoro_repo: str = os.getenv("KOKORO_REPO", "hexgrad/Kokoro-82M")
     kokoro_default_voice: str = os.getenv("KOKORO_DEFAULT_VOICE", "af_heart")

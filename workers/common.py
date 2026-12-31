@@ -14,7 +14,8 @@ and only needs numpy. The main app talks to it over 127.0.0.1:
 
 Item keys: text, voice, language, instructions, speed, ref_audio (wav path), ref_text, voice_design,
 options (dict). Audio is mono unless the engine sets `stereo`.
-ASR engines get only audio (path of a 16 kHz mono wav) and language, and their synth returns a dict.
+ASR engines get only audio (path of a 16 kHz mono wav), start and stop (the samples to transcribe) and
+language, and their synth returns a dict.
 Requests are handled one at a time (single thread) so GPU work never overlaps.
 """
 from __future__ import annotations

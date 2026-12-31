@@ -14,10 +14,10 @@ from fastapi.responses import JSONResponse
 
 from .admin import router as admin_router
 from .admin import ui_router
-from .api import router
+from .api import TRANSCRIPTIONS, http_error, router
 from .config import settings
 from .mcp_server import build_http_app, mcp
-from .service import service
+from .service import FileTooLarge, check_asr_size, service
 
 # force: importing the MCP server has already configured logging, without time or logger name.
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), force=True,
@@ -57,6 +57,12 @@ async def auth(request: Request, call_next):
         token = header[7:] if header.lower().startswith("bearer ") else request.headers.get("x-api-key", "")
         if not hmac.compare_digest(token.encode(), settings.api_key.encode()):
             return JSONResponse({"error": {"message": "invalid API key", "type": "auth_error"}}, status_code=401)
+    if request.url.path == TRANSCRIPTIONS:      # refuse a huge file before receiving it
+        try:
+            check_asr_size(int(request.headers.get("content-length") or 0))
+        except FileTooLarge as e:
+            err = http_error(e)
+            return JSONResponse({"detail": err.detail}, status_code=err.status_code)
     return await call_next(request)
 
 
