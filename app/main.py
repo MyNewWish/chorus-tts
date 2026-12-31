@@ -19,7 +19,8 @@ from .config import settings
 from .mcp_server import build_http_app, mcp
 from .service import service
 
-logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"),
+# force: importing the MCP server has already configured logging, without time or logger name.
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), force=True,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("chorus-tts")
 

@@ -100,7 +100,7 @@ The server starts again by itself after a reboot. Weights, saved voices and inst
 
 Open **http://localhost:8555/ui**. The tabs are:
 
-* **Engines:** every engine with its status, model size and license.
+* **Engines:** every engine with its status, model size and license. The buttons at the top filter by type, such as voice or sound effects.
   * **Install** sets up an engine and downloads its model, with a live log. If its license needs acceptance, you're asked first (see [Licenses](#licenses)). Only the two Stable Audio models need a free Hugging Face account; the page walks you through it (see [Sound effects](#sound-effects)). If a download is interrupted, the button becomes **Repair**. **Cancel** stops a running install or test.
   * **Test** loads the engine, generates a sample and lets you play it back.
   * **Enabled / Disabled** shows or hides an engine in the API and MCP right away. Its files stay on disk.
