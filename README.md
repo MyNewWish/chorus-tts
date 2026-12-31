@@ -126,7 +126,7 @@ Install the ones you want from the **Engines** tab in `/ui`. Only Edge TTS works
 | [Piper](https://github.com/OHF-Voice/piper1-gpl) | `piper` | ❌ | Hundreds of light voices on the CPU (`en_US-lessac-medium` …) |
 | [Stable Audio 3 Small-SFX](https://huggingface.co/stabilityai/stable-audio-3-small-sfx) | `stable-audio-3-sfx` | – | Sound effects up to 120 s, stereo |
 | [Stable Audio Open 1.0](https://huggingface.co/stabilityai/stable-audio-open-1.0) | `stable-audio-open` | – | Sound effects and short music loops up to 47 s, stereo; slower |
-| [Qwen3-ASR 1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) | `qwen3-asr` | – | Speech to text in 30 languages, recordings up to 5 minutes; about 5 GB of GPU memory |
+| [Qwen3-ASR 1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) | `qwen3-asr` | – | Speech to text in 30 languages, also for recordings of an hour or more; about 5 GB of GPU memory |
 
 Choosing an engine:
 
@@ -225,7 +225,7 @@ Fields: `prompt`, `model` (default `stable-audio-3-sfx`), `duration` in seconds 
 
 ### Speech to text
 
-Install **Qwen3-ASR 1.7B** in `/ui` first. Then send an audio or video file of up to 5 minutes; any format ffmpeg reads works, such as mp3, m4a, wav or mp4.
+Install **Qwen3-ASR 1.7B** in `/ui` first. Then send an audio or video file; any format ffmpeg reads works, such as mp3, m4a, wav or mp4.
 
 ```bash
 curl localhost:8555/v1/audio/transcriptions -F file=@meeting.mp3
@@ -244,6 +244,8 @@ print(client.audio.transcriptions.create(model="whisper-1", file=open("meeting.m
 ```
 
 Fields: `file`, `model` (default `qwen3-asr`; `whisper-1` and OpenAI's other transcription model names use the default), `language` (detected when left out) and `response_format` (`json` or `text`). Timestamps and subtitles are not supported yet.
+
+**Long recordings** are cut at pauses, transcribed in pieces of up to 3 minutes and returned as one text. An hour takes about 6 minutes on an RTX 4080 SUPER, and other engines get their turn in between. The answer comes when everything is done, so give your client a long timeout (the OpenAI client stops after 10 minutes by default). Closing the connection stops the work; a cancel message sent over MCP does not. The limits are 4 hours and 2 GB; change them with `ASR_MAX_MINUTES` and `ASR_MAX_UPLOAD_MB`.
 
 ### List models, languages and voices
 
@@ -273,7 +275,7 @@ Generic client config:
 If you set an `API_KEY`, add `"headers": { "Authorization": "Bearer <API_KEY>" }`.
 
 * The endpoint is `http://<host>:8555/mcp` (Streamable HTTP only; there is no stdio transport).
-* The tools are `text_to_speech`, `clone_voice_speech`, `design_voice_speech`, `batch_text_to_speech`, `generate_sound_effect`, `batch_generate_sound_effects`, `transcribe`, `list_models`, `list_voices`, `register_voice` and `delete_voice`. The two sound tools appear once a sound model is installed, and `transcribe` once a speech-to-text model is. `transcribe` takes the file as base64 or as a link to the file itself, up to 30 MB.
+* The tools are `text_to_speech`, `clone_voice_speech`, `design_voice_speech`, `batch_text_to_speech`, `generate_sound_effect`, `batch_generate_sound_effects`, `transcribe`, `list_models`, `list_voices`, `register_voice` and `delete_voice`. The two sound tools appear once a sound model is installed, and `transcribe` once a speech-to-text model is. `transcribe` takes a link to the file itself, or the file as base64 up to about 40 MB.
 * Results include a download link to the audio and, unless `include_audio=false`, the audio itself. If clients reach the server by another address than `localhost:8555`, set `PUBLIC_BASE_URL` to that address so the links work.
 
 ## Configuration
@@ -313,6 +315,8 @@ Then run `docker compose up -d` again. With `docker run`, pass each setting as `
 | `ADMIN_ENABLED` | `true` | `false` disables installs and downloads (`/ui` becomes read-only) |
 | `MAX_BATCH_SIZE` | `8` | Max lines Qwen3 processes together on the GPU |
 | `BATCH_WAIT_MS` | `30` | How long Qwen3 waits to group requests together |
+| `ASR_MAX_MINUTES` | `240` | Longest recording that can be transcribed |
+| `ASR_MAX_UPLOAD_MB` | `2048` | Largest file that can be transcribed |
 | `HF_DOWNLOAD_WORKERS` | `8` | Files downloaded in parallel per model |
 | `HF_XET_HIGH_PERFORMANCE` | `1` | Faster downloads of large files (more CPU and RAM); `0` to turn off |
 

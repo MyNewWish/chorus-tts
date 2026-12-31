@@ -1,11 +1,13 @@
 """Audio helpers: decoding inputs, encoding outputs, text chunking."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import re
 import subprocess
 from pathlib import Path
+from typing import BinaryIO
 
 import httpx
 import numpy as np
@@ -21,6 +23,7 @@ FORMATS = {
     "pcm": ("audio/pcm", None),  # raw s16le mono 24 kHz, same as OpenAI
 }
 PCM_RATE = 24000
+ASR_RATE = 16000
 
 
 def media_type(fmt: str) -> str:
@@ -55,20 +58,58 @@ def decode_audio(data: bytes, target_sr: int | None = None) -> tuple[np.ndarray,
     return np.frombuffer(raw, dtype=np.float32).copy(), sr
 
 
-def to_asr_wav(src: Path, dst: Path, max_seconds: float) -> float:
+async def to_asr_wav(src: Path, dst: Path, max_seconds: float) -> float:
     """Write the first audio track of an audio or video file as 16 kHz mono wav; returns its seconds.
 
-    Reads a file, not a pipe: most mp4 files have their index at the end."""
-    proc = subprocess.run(
-        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file",
-         "-t", str(max_seconds + 1), "-i", str(src), "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-f", "wav", str(dst)],
-        stdin=subprocess.DEVNULL, capture_output=True, check=False)
+    Reads a file, not a pipe: most mp4 files have their index at the end. Cancelling stops ffmpeg."""
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file",
+        "-t", str(max_seconds + 1), "-i", str(src), "-map", "0:a:0", "-ac", "1", "-ar", str(ASR_RATE), "-f", "wav", str(dst),
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        await proc.wait()
+    finally:
+        if proc.returncode is None:
+            proc.kill()
     seconds = sf.info(dst).duration if proc.returncode == 0 else 0
     if not seconds:
         raise ValueError("could not read any audio from the file")
     if seconds > max_seconds:
-        raise ValueError(f"the recording is too long: at most {max_seconds:g} seconds are supported")
+        raise ValueError(f"the recording is too long: at most {max_seconds / 60:g} minutes are supported (ASR_MAX_MINUTES)")
     return seconds
+
+
+def split_at_pauses(path: Path, max_seconds: float) -> list[tuple[int, int]]:
+    """Cut a mono wav into pieces of at most max_seconds; returns their (first, last + 1) samples.
+
+    Each cut is at the quietest moment of the last third of a piece. That is the middle of a pause, or
+    without one the best gap between words. Reads one piece at a time: the file can be hours long."""
+    with sf.SoundFile(path) as f:
+        total, longest = f.frames, int(max_seconds * f.samplerate)
+        step = f.samplerate // 100
+        cuts = [0]
+        while total - cuts[-1] > longest:
+            first = cuts[-1] + longest * 2 // 3
+            f.seek(first)
+            wav = f.read(longest // 3, dtype="float32")
+            power = np.square(wav[: len(wav) // step * step]).reshape(-1, step).mean(axis=1)
+            # Quiet for half a second around the cut, and quietest at the cut itself.
+            level = sum(np.log(np.convolve(power, np.ones(n) / n, "same") + 1e-9) for n in (50, 10))
+            edge = 25                       # "same" pads with zeros, which look like silence
+            cuts.append(first + (edge + int(np.argmin(level[edge:-edge]))) * step)
+    return list(zip(cuts, [*cuts[1:], total]))
+
+
+# Scripts written without spaces: Thai, Lao, Khmer, Burmese, Japanese, Chinese and full-width punctuation.
+_NO_SPACES = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]")
+
+
+def join_text(parts: list[str]) -> str:
+    """Join the transcripts of consecutive pieces, with a space where the script uses spaces."""
+    out = ""
+    for p in filter(None, parts):
+        out += p if not out or _NO_SPACES.match(out[-1]) or _NO_SPACES.match(p) else f" {p}"
+    return out
 
 
 def change_speed(wav: np.ndarray, sr: int, speed: float) -> np.ndarray:
@@ -118,25 +159,36 @@ def concat(wavs: list[np.ndarray], sr: int, gap_ms: int = 120) -> np.ndarray:
     return np.concatenate(out)
 
 
-async def load_audio_source(src: str, max_bytes: int = 30 * 1024 * 1024) -> bytes:
-    """Accept base64 (optionally a data: URI) or an http(s) URL."""
+async def fetch_audio_source(src: str, out: BinaryIO, max_bytes: int) -> None:
+    """Write base64 (optionally a data: URI) or the content of an http(s) URL to `out`."""
+    too_large = ValueError(f"audio too large (at most {max_bytes >> 20} MB)")
     src = src.strip()
     if src.startswith(("http://", "https://")):
         try:
-            async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
-                r = await client.get(src)
+            async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client, client.stream("GET", src) as r:
                 r.raise_for_status()
+                size = 0
+                async for part in r.aiter_bytes():
+                    size += len(part)
+                    if size > max_bytes:
+                        raise too_large
+                    out.write(part)
         except (httpx.HTTPError, httpx.InvalidURL) as e:
             raise ValueError(f"could not download the audio: {e or type(e).__name__}") from e
-        if len(r.content) > max_bytes:
-            raise ValueError(f"audio too large (at most {max_bytes >> 20} MB)")
-        return r.content
+        return
     if src.startswith("data:"):
         src = src.split(",", 1)[1]
     data = base64.b64decode(src, validate=False)
     if len(data) > max_bytes:
-        raise ValueError(f"audio too large (at most {max_bytes >> 20} MB)")
-    return data
+        raise too_large
+    out.write(data)
+
+
+async def load_audio_source(src: str, max_bytes: int = 30 * 1024 * 1024) -> bytes:
+    """Accept base64 (optionally a data: URI) or an http(s) URL."""
+    buf = io.BytesIO()
+    await fetch_audio_source(src, buf, max_bytes)
+    return buf.getvalue()
 
 
 _SENT_SPLIT = re.compile(r"(?<=[.!?;。！？；…])\s*|\n+")

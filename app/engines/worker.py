@@ -21,7 +21,7 @@ import httpx
 import numpy as np
 import soundfile as sf
 
-from ..audio import change_speed, chunk_text, concat
+from ..audio import change_speed, chunk_text, concat, join_text, split_at_pauses
 from ..config import settings
 from .base import Engine, SynthRequest, SynthResult, Transcript, VoiceInfo
 
@@ -99,7 +99,8 @@ SPECS: dict[str, WorkerSpec] = {
                                     "prompt, 44.1 kHz stereo",
         languages=("en",), license="Stability AI Community License"),
     "qwen3-asr": WorkerSpec(
-        "qwen3-asr", "qwen3asr", "qwen3asr_worker.py", gpu=True, clone=False, kind="asr", gpu_gb=4.1, max_seconds=300,
+        "qwen3-asr", "qwen3asr", "qwen3asr_worker.py", gpu=True, clone=False, kind="asr", gpu_gb=4.1,
+        max_seconds=settings.asr_max_minutes * 60,
         description="Qwen3-ASR 1.7B: speech to text in 30 languages, detects the language",
         languages=("zh", "en", "yue", "ar", "de", "fr", "es", "pt", "id", "it", "ko", "ru", "th", "vi", "ja", "tr", "hi",
                    "ms", "nl", "sv", "da", "fi", "pl", "cs", "fil", "fa", "el", "ro", "hu", "mk"),
@@ -190,7 +191,7 @@ class WorkerManager:
     At most MAX_ACTIVE_WORKERS engines are on the GPU. Requests queue per engine, and once its queue
     is empty the engine leaves the GPU (GPU_IDLE_SECONDS delays that). A request, or a batch, is one
     job and is never interrupted. The engine on the GPU goes first for up to TURN seconds; after
-    that, the engine whose request has waited longest does. CPU workers skip the GPU rules.
+    that, the other engine whose request has waited longest does. CPU workers skip the GPU rules.
     """
 
     TURN = 30.0
@@ -217,9 +218,10 @@ class WorkerManager:
         t.add_done_callback(self._tasks.discard)
 
     # ------------------------------------------------------------- queue
-    async def submit(self, w: "WorkerProcessEngine", items: list[dict]) -> list[dict]:
-        """Queue items and wait for their results. No items: just load the engine."""
-        if sum(map(len, self._pending.values())) >= settings.max_queue:
+    async def submit(self, w: "WorkerProcessEngine", items: list[dict], accepted: bool = False) -> list[dict]:
+        """Queue items and wait for their results. No items: just load the engine.
+        accepted: they belong to a request that already runs, so a full queue does not turn them away."""
+        if not accepted and sum(map(len, self._pending.values())) >= settings.max_queue:
             raise BusyError("too many requests are waiting; try again later")
         job = _Job(items, asyncio.get_running_loop().create_future(), time.monotonic())
         self._pending[w.name].append(job)
@@ -234,9 +236,9 @@ class WorkerManager:
         if not ready or sum(self.workers[n].spec.gpu for n in self._busy) >= settings.max_active_workers:
             return None
         waiting = lambda w: self._pending[w.name][0].queued  # noqa: E731
-        oldest = min(ready, key=waiting)
         loaded = [w for w in ready if w.on_gpu and time.monotonic() - w.turn_started < self.TURN]
-        return min(loaded or [oldest], key=waiting)
+        others = [w for w in ready if not w.on_gpu]
+        return min(loaded or others or ready, key=waiting)
 
     def _pump(self) -> None:
         while (w := self._next()) is not None:
@@ -380,6 +382,10 @@ manager = WorkerManager()
 
 
 class WorkerProcessEngine(Engine):
+    # Longest piece of a recording transcribed at once. It bounds the GPU memory and how long others wait.
+    PIECE_SECONDS = 180
+    PIECE_TRIES = 10            # when the GPU is full; each try waits up to GPU_WAIT_SECONDS
+
     def __init__(self, name: str, port: int) -> None:
         self.spec = SPECS[name]
         self.name = name
@@ -576,10 +582,40 @@ class WorkerProcessEngine(Engine):
         return out  # type: ignore[return-value]
 
     async def transcribe(self, wav: Path, language: str | None) -> Transcript:
-        """wav: a 16 kHz mono file."""
-        res = (await manager.submit(self, [{"audio": str(wav), "language": language}]))[0]
-        self._check(res)
-        return Transcript(text=res["text"], language=res["language"])
+        """wav: a 16 kHz mono file of any length.
+
+        Every piece is a job of its own, so other engines get their turn in between. The next piece is
+        always queued already; otherwise the model would leave the GPU after each one."""
+        pieces = await asyncio.to_thread(split_at_pauses, wav, self.PIECE_SECONDS)
+
+        async def run(i: int) -> dict:
+            start, stop = pieces[i]
+            item = {"audio": str(wav), "start": start, "stop": stop, "language": language}
+            for left in reversed(range(self.PIECE_TRIES)):
+                try:
+                    res = (await manager.submit(self, [item], accepted=i > 0))[0]
+                    self._check(res)
+                    return res
+                except BusyError as e:      # do not lose the finished pieces to a GPU that is full for a while
+                    if i == 0 or not left:
+                        raise
+                    log.warning("piece %d of %d has to wait: %s", i + 1, len(pieces), e)
+                    await asyncio.sleep(5)
+
+        results: list[dict] = []
+        tasks = [asyncio.create_task(run(0))]
+        try:
+            for i in range(len(pieces)):
+                if i + 1 < len(pieces):
+                    tasks.append(asyncio.create_task(run(i + 1)))
+                results.append(await tasks[i])
+        finally:
+            for t in tasks:         # failed or cancelled: the piece on the GPU is the last one
+                t.cancel()
+        spoken = collections.Counter()
+        for r in results:
+            spoken[r["language"]] += len(r["text"])
+        return Transcript(text=join_text([r["text"] for r in results]), language=spoken.most_common(1)[0][0])
 
     def default_voice(self) -> str | None:
         return self.spec.default_voice

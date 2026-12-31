@@ -4,16 +4,21 @@ usage: python scripts/smoke_asr.py [base_url] [out_dir] [engine]
 Needs Kokoro (it speaks the clips) and the ASR engine (default: qwen3-asr) installed, httpx, and ffmpeg
 for the video and long-clip checks. In the container everything is there:
   docker exec chorus-tts-test python scripts/smoke_asr.py http://localhost:8000 /tmp/asr
+Takes a few minutes: it also transcribes a recording of about 8 minutes.
 With the `openai` package installed, the endpoint is also called through the OpenAI client.
 """
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import re
 import subprocess
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from difflib import SequenceMatcher
 
 import httpx
 
@@ -85,11 +90,84 @@ r = transcribe(ffmpeg("-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "3"
 assert r.status_code == 200 and r.json()["text"] == "", r.text
 print("ok silence gives an empty transcript")
 
+# --- long recordings
+def sentences(n: int) -> str:
+    who = ["The harbor master", "A tired gardener", "My older sister", "The night train", "Every new student",
+           "The village baker", "A curious engineer"]
+    did = ["walked slowly across the wooden bridge", "forgot the umbrella beside the window",
+           "counted the boats before breakfast", "listened to the rain for an hour", "carried three heavy boxes upstairs"]
+    why = ["because the weather was changing", "while everyone else was still asleep", "and then wrote a long letter home",
+           "before the market opened on Tuesday"]
+    return " ".join(f"{who[i % 7]} {did[i % 5]} {why[i % 4]}." for i in range(n))
+
+
+def engine_on_gpu() -> bool:
+    return next(e["on_gpu"] for e in c.get("/admin/engines").json()["data"] if e["name"] == ENG)
+
+
+def wait_for(state: bool, seconds: float) -> None:
+    deadline = time.monotonic() + seconds
+    while engine_on_gpu() != state:
+        assert time.monotonic() < deadline, f"{ENG} should {'be on' if state else 'have left'} the GPU"
+        time.sleep(0.5)
+
+
+spoken = sentences(85)
+with open(f"{OUT}/long.mp3", "wb") as f:
+    f.write(speak(spoken, "af_heart", "mp3"))
+with open(f"{OUT}/long.mp3", "rb") as f:
+    long_clip = f.read()
+with ThreadPoolExecutor() as pool:
+    job = pool.submit(transcribe, long_clip, "long.mp3")
+    time.sleep(5)
+    speak("Is it my turn already?", "af_heart", "wav")
+    assert not job.done(), "another engine had to wait for the whole recording"
+    r = job.result()
+assert r.status_code == 200 and r.json()["duration"] > 400, r.text[:400]
+want, got = (re.findall(r"[a-z]+", t.lower()) for t in (spoken, r.json()["text"]))
+diff = [d for d in SequenceMatcher(None, want, got, autojunk=False).get_opcodes() if d[0] != "equal"]
+wrong = sum(max(b - a, d - e) for _, a, b, e, d in diff)
+assert wrong <= len(want) * 0.01, [(op, want[a:b], got[e:d]) for op, a, b, e, d in diff]
+print(f"ok long recording: {r.json()['duration']:.0f}s, {wrong} of {len(want)} words differ; other engines get a turn")
+r = transcribe(ffmpeg("-f", "lavfi", "-i", "anoisesrc=r=16000:a=0.1", "-t", "400", out="noise.mp3"))
+assert r.status_code == 200, r.text
+print("ok long recording without a pause")
+
+if os.getenv("GPU_IDLE_SECONDS", "0") == "0":
+    def give_up(call) -> None:
+        """Disconnect in the middle; the engine must stop long before it could have finished."""
+        wait_for(False, 60)
+        with ThreadPoolExecutor() as pool:
+            job = pool.submit(call)
+            wait_for(True, 60)
+            try:
+                job.result()
+                raise AssertionError("finished before the client gave up")
+            except httpx.TimeoutException:
+                pass
+        wait_for(False, 30)
+
+    hour = ffmpeg("-stream_loop", "7", "-i", f"{OUT}/long.mp3", "-c", "copy", out="hour.mp3")
+    give_up(lambda: c.post(PATH, files={"file": ("hour.mp3", hour)}, data={"model": ENG}, timeout=30))
+    rpc_body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "transcribe", "arguments": {"audio": base64.b64encode(hour[:len(hour) // 2]).decode()}}}
+    give_up(lambda: c.post("/mcp", headers={"Accept": "application/json, text/event-stream"}, json=rpc_body, timeout=30))
+    print("ok the work stops when the client disconnects, also over MCP")
+
 # --- clear errors
 limit = c.get(f"/v1/models/{ENG}").json()["max_seconds"]
-rejected(transcribe(ffmpeg("-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", str(limit + 5), out="long.mp3")),
-         f"{limit:g} seconds")
+rejected(transcribe(ffmpeg("-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", str(limit + 5), "-b:a", "8k",
+                           out="too_long.mp3")), f"{limit / 60:g} minutes", "ASR_MAX_MINUTES")
 rejected(transcribe(b"this is not audio"), "audio")
+url = httpx.URL(BASE)
+conn = http.client.HTTPConnection(url.host, url.port or 80, timeout=30)     # announces a huge file, sends nothing
+conn.putrequest("POST", PATH)
+for name, value in (("Content-Type", "multipart/form-data; boundary=x"), ("Content-Length", str(1 << 50)),
+                    ("Authorization", f"Bearer {KEY}")):
+    conn.putheader(name, value)
+conn.endheaders()
+answer = conn.getresponse()
+assert answer.status == 413 and b"ASR_MAX_UPLOAD_MB" in answer.read(), answer.status
 rejected(transcribe(ffmpeg("-f", "lavfi", "-i", "color=size=64x64:rate=10", "-t", "1", out="mute.mp4")), "audio")
 rejected(transcribe(wav, language="xx"), "xx")
 rejected(transcribe(wav, response_format="yaml"), "yaml")

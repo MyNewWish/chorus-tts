@@ -58,6 +58,16 @@ class UserError(ValueError):
     """Bad request (HTTP 400)."""
 
 
+class FileTooLarge(UserError):
+    """HTTP 413."""
+
+
+def check_asr_size(size: int) -> None:
+    if size > settings.asr_max_upload_mb << 20:
+        raise FileTooLarge(f"the file is too large: at most {settings.asr_max_upload_mb} MB are supported "
+                           "(ASR_MAX_UPLOAD_MB)")
+
+
 @dataclass
 class SpeechOutput:
     data: bytes
@@ -289,16 +299,19 @@ class TTSService:
         """audio: an open audio or video file, in any format ffmpeg reads."""
         name = self.route_asr(model)
         engine = self._engine(name)
+        check_asr_size(audio.seek(0, 2))
+        audio.seek(0)
         with tempfile.TemporaryDirectory(prefix="asr-") as tmp:
             src, wav = Path(tmp) / "upload", Path(tmp) / "audio.wav"
 
-            def prepare() -> float:
+            def save() -> None:
                 with src.open("wb") as f:
                     shutil.copyfileobj(audio, f)
-                return to_asr_wav(src, wav, engine.spec.max_seconds)  # type: ignore[attr-defined]
 
             try:
-                seconds = await asyncio.to_thread(prepare)
+                await asyncio.to_thread(save)
+                seconds = await to_asr_wav(src, wav, engine.spec.max_seconds)  # type: ignore[attr-defined]
+                src.unlink()        # can be gigabytes
                 out = await engine.transcribe(wav, language)  # type: ignore[attr-defined]
             except ValueError as e:
                 raise UserError(str(e)) from e

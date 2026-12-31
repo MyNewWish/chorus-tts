@@ -4,12 +4,14 @@ from __future__ import annotations
 import logging
 import time
 
+import soundfile as sf
+
 from common import WorkerEngine, serve
 
 log = logging.getLogger("worker")
 
 MODEL = "Qwen/Qwen3-ASR-1.7B"
-MAX_NEW_TOKENS = 4096       # far more than anyone says in the 5 minutes the app allows
+MAX_NEW_TOKENS = 4096       # far more than anyone says in one piece (PIECE_SECONDS in app/engines/worker.py)
 
 LANGUAGES = {
     "zh": "Chinese", "en": "English", "yue": "Cantonese", "ar": "Arabic", "de": "German", "fr": "French",
@@ -50,8 +52,9 @@ class Qwen3ASR(WorkerEngine):
     def synth(self, item: dict) -> dict:
         language = language_name(item.get("language"))
         t0 = time.time()
-        out = self.model.transcribe(item["audio"], language=language)[0]
-        log.info("transcribed in %.2fs", time.time() - t0)
+        wav, sr = sf.read(item["audio"], start=item["start"], stop=item["stop"], dtype="float32")
+        out = self.model.transcribe((wav, sr), language=language)[0]
+        log.info("transcribed %.0fs of audio in %.2fs", len(wav) / sr, time.time() - t0)
         return {"text": out.text.strip(), "language": CODES.get(out.language.lower())}
 
 

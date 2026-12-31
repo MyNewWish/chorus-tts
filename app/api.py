@@ -7,19 +7,26 @@ import json
 import re
 import zipfile
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse, Response
+from starlette.requests import ClientDisconnect
 
 from .config import settings
+from .disconnect import until_disconnect
 from .engines.worker import BusyError
 from .schemas import (BatchRequest, BatchResponse, BatchResultItem, SoundBatchRequest, SoundRequest, SpeechRequest)
-from .service import SpeechOutput, UserError, service
+from .service import FileTooLarge, SpeechOutput, UserError, service
 
 router = APIRouter()
+TRANSCRIPTIONS = "/v1/audio/transcriptions"
 
 
-def _err(e: Exception) -> HTTPException:
-    status = 400 if isinstance(e, UserError) else 503 if isinstance(e, BusyError) else 500
+def http_error(e: Exception) -> HTTPException:
+    status = 500
+    for kind, code in ((FileTooLarge, 413), (UserError, 400), (BusyError, 503), (ClientDisconnect, 499)):
+        if isinstance(e, kind):
+            status = code
+            break
     return HTTPException(status_code=status, detail={"error": {"message": str(e), "type": type(e).__name__}},
                          headers={"Retry-After": "10"} if status == 503 else None)
 
@@ -36,7 +43,7 @@ async def create_speech(req: SpeechRequest):
     try:
         out = await service.speak(req)
     except Exception as e:  # noqa: BLE001
-        raise _err(e) from e
+        raise http_error(e) from e
     return _audio(out)
 
 
@@ -57,7 +64,7 @@ async def create_speech_clone(
                             reference_audio=base64.b64encode(data).decode())
         out = await service.speak(req)
     except Exception as e:  # noqa: BLE001
-        raise _err(e) from e
+        raise http_error(e) from e
     return _audio(out)
 
 
@@ -72,7 +79,7 @@ async def create_sound_effect(req: SoundRequest):
     try:
         out = await service.sound(req)
     except Exception as e:  # noqa: BLE001
-        raise _err(e) from e
+        raise http_error(e) from e
     return _audio(out)
 
 
@@ -81,20 +88,21 @@ async def create_sound_effect_batch(req: SoundBatchRequest):
     return await _batch(req, service.sound_batch, "sound_effects")
 
 
-@router.post("/v1/audio/transcriptions")
+@router.post(TRANSCRIPTIONS)
 async def create_transcription(
+    request: Request,
     file: UploadFile = File(..., description="Audio or video file"),
     model: str | None = Form(None, description="whisper-1 (-> the default ASR engine), or an ASR model from /v1/models"),
     language: str | None = Form(None, description="e.g. en, zh, Japanese. Detected when omitted"),
     response_format: str = Form("json", description="json or text"),
 ):
-    """Speech to text (OpenAI-compatible)."""
+    """Speech to text (OpenAI-compatible), for recordings of any length up to ASR_MAX_MINUTES."""
     try:
         if response_format not in ("json", "text"):
             raise UserError(f"unsupported response_format '{response_format}'. Use json or text")
-        out = await service.transcribe(file.file, model, language)
+        out = await until_disconnect(request, service.transcribe(file.file, model, language))
     except Exception as e:  # noqa: BLE001
-        raise _err(e) from e
+        raise http_error(e) from e
     if response_format == "text":
         return PlainTextResponse(out.text)
     return {"text": out.text, "language": out.language, "duration": out.duration, "model": out.engine}
@@ -106,7 +114,7 @@ async def _batch(req: BatchRequest | SoundBatchRequest, run, kind: str):
     try:
         outs = await run(list(req.items))
     except Exception as e:  # noqa: BLE001
-        raise _err(e) from e
+        raise http_error(e) from e
 
     results = []
     for i, (item, out) in enumerate(zip(req.items, outs)):
@@ -183,7 +191,7 @@ async def create_voice(
     try:
         meta = await service.create_voice(name, await audio.read(), reference_text, language, description, overwrite)
     except Exception as e:  # noqa: BLE001
-        raise _err(e) from e
+        raise http_error(e) from e
     return meta
 
 
