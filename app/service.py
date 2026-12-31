@@ -143,11 +143,25 @@ class TTSService:
         """DEFAULT_ENGINE, or while that one is not usable, Qwen3 or Kokoro: the local engines that know
         the OpenAI voice names. Never Edge by itself, because Edge sends the text to Microsoft."""
         want = settings.default_engine
-        return next((n for n in (want, "qwen3", "kokoro") if n in self.engines and self.unavailable(n) is None), want)
+        return next((n for n in (want, "qwen3", "kokoro") if n in self.engines and self.engines[n].kind == "speech"
+                     and self.unavailable(n) is None), want)
+
+    def _default_of(self, kind: str, preferred: str) -> str:
+        """The preferred engine of a kind, or another usable one while that is not available."""
+        usable = self.available(kind)
+        return preferred if preferred in usable or not usable else usable[0]
 
     def _check_kind(self, name: str, kind: str, model: str) -> None:
         if name in self.engines and self.engines[name].kind != kind:
             raise UserError(f"'{model}' {KIND_USE[self.engines[name].kind]}")
+
+    def _unknown_model(self, model: str, kind: str, also: str = "") -> UserError:
+        key = model.strip().lower()
+        for names, other in ((OPENAI_MODELS, "speech"), (OPENAI_ASR_MODELS, "asr")):
+            if key in names and other != kind:
+                return UserError(f"'{model}' {KIND_USE[other]}")
+        return UserError(f"unknown model '{model}'. Use {also}one of "
+                         f"{[PUBLIC_MODEL_NAMES[n] for n in self.available(kind)]}")
 
     def route(self, req: SpeechRequest) -> str:
         model = (req.model or "").strip().lower()
@@ -156,8 +170,7 @@ class TTSService:
             self._check_kind(name, "speech", req.model)
             return name
         if model not in OPENAI_MODELS:
-            raise UserError(f"unknown model '{req.model}'. Use tts-1 or one of "
-                            f"{[PUBLIC_MODEL_NAMES[e] for e in self.available('speech')]}")
+            raise self._unknown_model(req.model, "speech", "tts-1 or ")
         # OpenAI generic model name: infer engine from the request.
         voice = (req.voice or "").strip()
         if req.reference_audio or req.voice_design or self._stored_voice_name(voice):
@@ -168,7 +181,9 @@ class TTSService:
             return "kokoro"
         if PIPER_VOICE_RE.match(voice) and "piper" in self.engines:
             return "piper"
-        return self.default_engine()
+        name = self.default_engine()
+        self._check_kind(name, "speech", name)
+        return name
 
     def _stored_voice_name(self, voice: str | None) -> str | None:
         if not voice:
@@ -233,11 +248,10 @@ class TTSService:
         if req.model:
             name = MODEL_ALIASES.get(req.model.strip().lower())
             if name is None:
-                raise UserError(f"unknown model '{req.model}'. Sound models: {self.available('sound')}")
+                raise self._unknown_model(req.model, "sound")
             self._check_kind(name, "sound", req.model)
         else:
-            usable = self.available("sound")
-            name = DEFAULT_SOUND_ENGINE if DEFAULT_SOUND_ENGINE in usable or not usable else usable[0]
+            name = self._default_of("sound", DEFAULT_SOUND_ENGINE)
         limit = self._engine(name).spec.max_seconds  # type: ignore[attr-defined]
         if req.duration > limit:
             raise UserError(f"{PUBLIC_MODEL_NAMES[name]} generates at most {limit:g} seconds (asked for "
@@ -264,11 +278,9 @@ class TTSService:
     def route_asr(self, model: str | None) -> str:
         key = (model or "").strip().lower()
         if key in OPENAI_ASR_MODELS:
-            usable = self.available("asr")
-            return DEFAULT_ASR_ENGINE if DEFAULT_ASR_ENGINE in usable or not usable else usable[0]
+            return self._default_of("asr", DEFAULT_ASR_ENGINE)
         if key not in MODEL_ALIASES:
-            raise UserError(f"unknown model '{model}'. Use whisper-1 or one of "
-                            f"{[PUBLIC_MODEL_NAMES[n] for n in self.available('asr')]}")
+            raise self._unknown_model(key, "asr", "whisper-1 or ")
         self._check_kind(MODEL_ALIASES[key], "asr", model)  # type: ignore[arg-type]
         return MODEL_ALIASES[key]
 

@@ -97,6 +97,9 @@ rejected(transcribe(wav, model="no-such-model"), "no-such-model")
 rejected(transcribe(wav, model="kokoro"), "/v1/audio/speech")
 rejected(c.post("/v1/audio/speech", json={"model": ENG, "input": "x"}), PATH)
 rejected(c.post("/v1/audio/sound-effects", json={"model": ENG, "prompt": "x"}), PATH)
+rejected(transcribe(wav, model="tts-1"), "/v1/audio/speech")
+rejected(c.post("/v1/audio/speech", json={"model": "whisper-1", "input": "x"}), PATH)
+rejected(c.post("/v1/audio/sound-effects", json={"model": "whisper-1", "prompt": "x"}), PATH)
 print("ok clear errors, and engine types are kept apart")
 
 
@@ -114,6 +117,8 @@ def tool_listed() -> bool:
 assert tool_listed()
 out = rpc("tools/call", name="transcribe", arguments={"audio": base64.b64encode(wav).decode()})
 assert words(json.loads(out["content"][0]["text"])["text"]) == words(TEXT), out
+out = rpc("tools/call", name="transcribe", arguments={"audio": f"{BASE}/files/missing.mp3"})
+assert out["isError"] and "404" in out["content"][0]["text"], out
 others = [e["name"] for e in c.get("/admin/engines").json()["data"] if e["type"] == "asr" and e["name"] != ENG]
 if not any(e in c.get("/health").json()["engines"] for e in others):
     try:

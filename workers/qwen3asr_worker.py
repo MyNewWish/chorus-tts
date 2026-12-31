@@ -2,14 +2,13 @@
 from __future__ import annotations
 
 import logging
-import os
 import time
 
 from common import WorkerEngine, serve
 
 log = logging.getLogger("worker")
 
-MODEL = os.getenv("QWEN_ASR_MODEL", "Qwen/Qwen3-ASR-1.7B")
+MODEL = "Qwen/Qwen3-ASR-1.7B"
 MAX_NEW_TOKENS = 4096       # far more than anyone says in the 5 minutes the app allows
 
 LANGUAGES = {

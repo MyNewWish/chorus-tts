@@ -122,12 +122,15 @@ async def load_audio_source(src: str, max_bytes: int = 30 * 1024 * 1024) -> byte
     """Accept base64 (optionally a data: URI) or an http(s) URL."""
     src = src.strip()
     if src.startswith(("http://", "https://")):
-        async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
-            r = await client.get(src)
-            r.raise_for_status()
-            if len(r.content) > max_bytes:
-                raise ValueError(f"audio too large (at most {max_bytes >> 20} MB)")
-            return r.content
+        try:
+            async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
+                r = await client.get(src)
+                r.raise_for_status()
+        except (httpx.HTTPError, httpx.InvalidURL) as e:
+            raise ValueError(f"could not download the audio: {e or type(e).__name__}") from e
+        if len(r.content) > max_bytes:
+            raise ValueError(f"audio too large (at most {max_bytes >> 20} MB)")
+        return r.content
     if src.startswith("data:"):
         src = src.split(",", 1)[1]
     data = base64.b64decode(src, validate=False)
