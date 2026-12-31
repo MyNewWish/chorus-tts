@@ -7,6 +7,7 @@
 Running modern TTS models yourself usually means hours of fighting Python versions, virtual environments, CUDA and torch versions that conflict between engines. That's especially painful on Windows. chorus-tts is one small Docker image for NVIDIA GPUs. You pull it, start it, open a web page and click **Install** on the engines you want.
 
 * **Nine engines:** Qwen3-TTS, Kokoro, Edge TTS, Chatterbox, IndexTTS-2, CosyVoice 3, F5-TTS, BreezyVoice and Piper.
+* **Speech to text** for audio and video files, in 30 languages, with Qwen3-ASR.
 * **Sound effects** from a text description, with Stable Audio 3 Small-SFX and Stable Audio Open 1.0.
 * **Shares your GPU:** models take turns, and leave the GPU as soon as they have nothing to do.
 * **Voice cloning** from a 3–10 second clip of anyone speaking (with their permission).
@@ -100,12 +101,12 @@ The server starts again by itself after a reboot. Weights, saved voices and inst
 
 Open **http://localhost:8555/ui**. The tabs are:
 
-* **Engines:** every engine with its status, model size and license. The buttons at the top filter by type, such as voice or sound effects.
+* **Engines:** every engine with its status, model size and license. The buttons at the top filter by type, such as voice, speech to text or sound effects.
   * **Install** sets up an engine and downloads its model, with a live log. If its license needs acceptance, you're asked first (see [Licenses](#licenses)). Only the two Stable Audio models need a free Hugging Face account; the page walks you through it (see [Sound effects](#sound-effects)). If a download is interrupted, the button becomes **Repair**. **Cancel** stops a running install or test.
   * **Test** loads the engine, generates a sample and lets you play it back.
   * **Enabled / Disabled** shows or hides an engine in the API and MCP right away. Its files stay on disk.
   * **Uninstall** deletes an engine and its model to free disk space. Your cloned voices are kept.
-* **Playground:** pick any installed engine and type text, or describe a sound. You can choose a voice, style instructions and speed, or upload a reference clip to clone a voice.
+* **Playground:** pick any installed voice or sound engine and type text, or describe a sound. You can choose a voice, style instructions and speed, or upload a reference clip to clone a voice.
 * **Connect:** ready-to-paste setup for Claude Code, Claude Desktop, Cursor, VS Code and curl, with a **Test connection** button.
 
 ## Engines
@@ -125,6 +126,7 @@ Install the ones you want from the **Engines** tab in `/ui`. Only Edge TTS works
 | [Piper](https://github.com/OHF-Voice/piper1-gpl) | `piper` | ❌ | Hundreds of light voices on the CPU (`en_US-lessac-medium` …) |
 | [Stable Audio 3 Small-SFX](https://huggingface.co/stabilityai/stable-audio-3-small-sfx) | `stable-audio-3-sfx` | – | Sound effects up to 120 s, stereo |
 | [Stable Audio Open 1.0](https://huggingface.co/stabilityai/stable-audio-open-1.0) | `stable-audio-open` | – | Sound effects and short music loops up to 47 s, stereo; slower |
+| [Qwen3-ASR 1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) | `qwen3-asr` | – | Speech to text in 30 languages, recordings up to 5 minutes; about 5 GB of GPU memory |
 
 Choosing an engine:
 
@@ -221,11 +223,33 @@ curl localhost:8555/v1/audio/sound-effects/batch -H 'content-type: application/j
 
 Fields: `prompt`, `model` (default `stable-audio-3-sfx`), `duration` in seconds (at least 1, default 5), `seed`, `negative_prompt` (what to avoid), `response_format` (`mp3`, `opus`, `aac`, `flac`, `wav`) and `options` (`steps`, `cfg_scale`). The seed that was used is in the `X-Seed` header, or in each batch result.
 
+### Speech to text
+
+Install **Qwen3-ASR 1.7B** in `/ui` first. Then send an audio or video file of up to 5 minutes; any format ffmpeg reads works, such as mp3, m4a, wav or mp4.
+
+```bash
+curl localhost:8555/v1/audio/transcriptions -F file=@meeting.mp3
+# {"text": "...", "language": "en", "duration": 42.1, "model": "qwen3-asr"}
+
+curl localhost:8555/v1/audio/transcriptions -F file=@clip.mp4 -F language=ja -F response_format=text
+```
+
+It works with the OpenAI client library too:
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:8555/v1", api_key="none")
+print(client.audio.transcriptions.create(model="whisper-1", file=open("meeting.mp3", "rb")).text)
+```
+
+Fields: `file`, `model` (default `qwen3-asr`; `whisper-1` and OpenAI's other transcription model names use the default), `language` (detected when left out) and `response_format` (`json` or `text`). Timestamps and subtitles are not supported yet.
+
 ### List models, languages and voices
 
 ```bash
 curl localhost:8555/v1/models                                        # every model with its languages, license and features
-curl localhost:8555/v1/audio/languages                               # language code -> models that support it
+curl localhost:8555/v1/audio/languages                               # language code -> models that can speak it
 curl "localhost:8555/v1/audio/voices?engine=kokoro&language=en-GB"   # voices, filtered by engine and/or language
 curl "localhost:8555/v1/audio/voices?engine=clone"                   # your saved cloned voices
 ```
@@ -249,7 +273,7 @@ Generic client config:
 If you set an `API_KEY`, add `"headers": { "Authorization": "Bearer <API_KEY>" }`.
 
 * The endpoint is `http://<host>:8555/mcp` (Streamable HTTP only; there is no stdio transport).
-* The tools are `text_to_speech`, `clone_voice_speech`, `design_voice_speech`, `batch_text_to_speech`, `generate_sound_effect`, `batch_generate_sound_effects`, `list_models`, `list_voices`, `register_voice` and `delete_voice`. The two sound tools appear once a sound model is installed.
+* The tools are `text_to_speech`, `clone_voice_speech`, `design_voice_speech`, `batch_text_to_speech`, `generate_sound_effect`, `batch_generate_sound_effects`, `transcribe`, `list_models`, `list_voices`, `register_voice` and `delete_voice`. The two sound tools appear once a sound model is installed, and `transcribe` once a speech-to-text model is. `transcribe` takes the file as base64 or as a link to the file itself, up to 30 MB.
 * Results include a download link to the audio and, unless `include_audio=false`, the audio itself. If clients reach the server by another address than `localhost:8555`, set `PUBLIC_BASE_URL` to that address so the links work.
 
 ## Configuration
@@ -314,7 +338,7 @@ chorus-tts itself is released under the [MIT License](LICENSE). That covers this
 
 | Engine | License | Acceptance in `/ui` |
 |---|---|---|
-| Qwen3-TTS, Kokoro, CosyVoice 3, BreezyVoice | Apache-2.0 | – |
+| Qwen3-TTS, Qwen3-ASR, Kokoro, CosyVoice 3, BreezyVoice | Apache-2.0 | – |
 | Chatterbox | MIT. Every output carries an imperceptible Perth watermark | notice only |
 | Edge TTS | Microsoft online service: your text is sent to Microsoft | notice only |
 | F5-TTS | Code MIT; **pretrained weights CC-BY-NC-4.0** (non-commercial) | required |

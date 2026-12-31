@@ -23,7 +23,7 @@ import soundfile as sf
 
 from ..audio import change_speed, chunk_text, concat
 from ..config import settings
-from .base import Engine, SynthRequest, SynthResult, VoiceInfo
+from .base import Engine, SynthRequest, SynthResult, Transcript, VoiceInfo
 
 log = logging.getLogger("chorus-tts.worker")
 
@@ -38,8 +38,8 @@ class WorkerSpec:
     cwd: str | None = None              # source checkout name under /data/src or /opt/src
     chunk_chars: int | None = None   # split long text before sending (engine has no own splitter)
     default_voice: str | None = None
-    kind: str = "speech"             # speech | sound
-    max_seconds: float = 0           # sound engines: longest clip
+    kind: str = "speech"             # speech | sound | asr
+    max_seconds: float = 0           # sound and ASR engines: longest clip
     gpu_gb: float = 0                # model size on the GPU, until a first run has measured it
     batches: bool = False            # synth_batch runs items together: send waiting requests in one call
     description: str = ""
@@ -98,6 +98,12 @@ SPECS: dict[str, WorkerSpec] = {
         gpu_gb=2.9, max_seconds=47, description="Stable Audio Open 1.0: sound effects and short music loops from a text "
                                     "prompt, 44.1 kHz stereo",
         languages=("en",), license="Stability AI Community License"),
+    "qwen3-asr": WorkerSpec(
+        "qwen3-asr", "qwen3asr", "qwen3asr_worker.py", gpu=True, clone=False, kind="asr", gpu_gb=4.1, max_seconds=300,
+        description="Qwen3-ASR 1.7B: speech to text in 30 languages, detects the language",
+        languages=("zh", "en", "yue", "ar", "de", "fr", "es", "pt", "id", "it", "ko", "ru", "th", "vi", "ja", "tr", "hi",
+                   "ms", "nl", "sv", "da", "fi", "pl", "cs", "fil", "fa", "el", "ro", "hu", "mk"),
+        license="Apache-2.0"),
 }
 
 
@@ -514,7 +520,7 @@ class WorkerProcessEngine(Engine):
         return body["results"]
 
     @staticmethod
-    def _decode(res: dict) -> tuple[np.ndarray, int, bool]:
+    def _check(res: dict) -> None:
         if not res.get("ok"):
             kind, _, msg = res.get("error", "worker failed").partition(": ")
             if kind == "ValueError":
@@ -522,6 +528,10 @@ class WorkerProcessEngine(Engine):
             if kind == "OutOfMemoryError":
                 raise BusyError("the GPU ran out of memory; other programs may be using it. Try again later")
             raise RuntimeError(res.get("error", "worker failed"))
+
+    @classmethod
+    def _decode(cls, res: dict) -> tuple[np.ndarray, int, bool]:
+        cls._check(res)
         wav = np.frombuffer(base64.b64decode(res["audio"]), dtype="<f4").astype(np.float32)
         if res.get("channels", 1) > 1:
             wav = wav.reshape(-1, res["channels"])
@@ -564,6 +574,12 @@ class WorkerProcessEngine(Engine):
                 for i, _, _ in spans:
                     out[i] = e
         return out  # type: ignore[return-value]
+
+    async def transcribe(self, wav: Path, language: str | None) -> Transcript:
+        """wav: a 16 kHz mono file."""
+        res = (await manager.submit(self, [{"audio": str(wav), "language": language}]))[0]
+        self._check(res)
+        return Transcript(text=res["text"], language=res["language"])
 
     def default_voice(self) -> str | None:
         return self.spec.default_voice

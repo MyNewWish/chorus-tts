@@ -6,11 +6,15 @@ import hashlib
 import logging
 import random
 import re
+import shutil
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
+from typing import BinaryIO
 
-from .audio import decode_audio, encode_audio, load_audio_source, media_type
+from .audio import decode_audio, encode_audio, load_audio_source, media_type, to_asr_wav
 from .config import settings
 from .engines.base import Engine, SynthRequest, SynthResult, VoiceInfo
 from .schemas import SoundRequest, SpeechRequest
@@ -33,13 +37,19 @@ MODEL_ALIASES = {
     "stable-audio-3-sfx": "stable-audio-3-sfx", "stable-audio-3-small-sfx": "stable-audio-3-sfx",
     "stable-audio-3": "stable-audio-3-sfx",
     "stable-audio-open": "stable-audio-open", "stable-audio-open-1.0": "stable-audio-open",
+    "qwen3-asr": "qwen3-asr", "qwen3-asr-1.7b": "qwen3-asr",
 }
 PUBLIC_MODEL_NAMES = {"qwen3": "qwen3-tts", "kokoro": "kokoro", "edge": "edge-tts", "chatterbox": "chatterbox",
                       "indextts2": "indextts2", "cosyvoice3": "cosyvoice3", "f5": "f5-tts", "piper": "piper",
                       "breezyvoice": "breezyvoice", "stable-audio-3-sfx": "stable-audio-3-sfx",
-                      "stable-audio-open": "stable-audio-open"}
+                      "stable-audio-open": "stable-audio-open", "qwen3-asr": "qwen3-asr"}
 DEFAULT_SOUND_ENGINE = "stable-audio-3-sfx"
+DEFAULT_ASR_ENGINE = "qwen3-asr"
 OPENAI_MODELS = {"tts-1", "tts-1-hd", "gpt-4o-mini-tts", "", "default"}
+OPENAI_ASR_MODELS = {"whisper-1", "gpt-4o-transcribe", "gpt-4o-mini-transcribe", "", "default"}
+KIND_USE = {"speech": "generates speech; use /v1/audio/speech",
+            "sound": "generates sound effects; use /v1/audio/sound-effects",
+            "asr": "turns speech into text; use /v1/audio/transcriptions"}
 KOKORO_VOICE_RE = re.compile(r"^[abefhijpz][fm]_[a-z]+$")
 PIPER_VOICE_RE = re.compile(r"^[a-z]{2,3}_[A-Z]{2}-[A-Za-z0-9_]+-(x_low|low|medium|high)$")
 
@@ -56,6 +66,14 @@ class SpeechOutput:
     engine: str
     duration: float
     seed: int | None = None             # sound effects only
+
+
+@dataclass
+class TranscriptOutput:
+    text: str
+    language: str | None
+    duration: float
+    engine: str
 
 
 class TTSService:
@@ -118,25 +136,41 @@ class TTSService:
         return None
 
     def available(self, kind: str | None = None) -> list[str]:
-        """Engines exposed through the REST API and MCP; kind: speech, sound or None for all."""
+        """Engines exposed through the REST API and MCP; kind: speech, sound, asr or None for all."""
         return [n for n, e in self.engines.items() if kind in (None, e.kind) and self.unavailable(n) is None]
 
     def default_engine(self) -> str:
         """DEFAULT_ENGINE, or while that one is not usable, Qwen3 or Kokoro: the local engines that know
         the OpenAI voice names. Never Edge by itself, because Edge sends the text to Microsoft."""
         want = settings.default_engine
-        return next((n for n in (want, "qwen3", "kokoro") if n in self.engines and self.unavailable(n) is None), want)
+        return next((n for n in (want, "qwen3", "kokoro") if n in self.engines and self.engines[n].kind == "speech"
+                     and self.unavailable(n) is None), want)
+
+    def _default_of(self, kind: str, preferred: str) -> str:
+        """The preferred engine of a kind, or another usable one while that is not available."""
+        usable = self.available(kind)
+        return preferred if preferred in usable or not usable else usable[0]
+
+    def _check_kind(self, name: str, kind: str, model: str) -> None:
+        if name in self.engines and self.engines[name].kind != kind:
+            raise UserError(f"'{model}' {KIND_USE[self.engines[name].kind]}")
+
+    def _unknown_model(self, model: str, kind: str, also: str = "") -> UserError:
+        key = model.strip().lower()
+        for names, other in ((OPENAI_MODELS, "speech"), (OPENAI_ASR_MODELS, "asr")):
+            if key in names and other != kind:
+                return UserError(f"'{model}' {KIND_USE[other]}")
+        return UserError(f"unknown model '{model}'. Use {also}one of "
+                         f"{[PUBLIC_MODEL_NAMES[n] for n in self.available(kind)]}")
 
     def route(self, req: SpeechRequest) -> str:
         model = (req.model or "").strip().lower()
         if model in MODEL_ALIASES:
             name = MODEL_ALIASES[model]
-            if name in self.engines and self.engines[name].kind != "speech":
-                raise UserError(f"'{req.model}' generates sound effects, not speech; use /v1/audio/sound-effects")
+            self._check_kind(name, "speech", req.model)
             return name
         if model not in OPENAI_MODELS:
-            raise UserError(f"unknown model '{req.model}'. Use tts-1 or one of "
-                            f"{[PUBLIC_MODEL_NAMES[e] for e in self.available('speech')]}")
+            raise self._unknown_model(req.model, "speech", "tts-1 or ")
         # OpenAI generic model name: infer engine from the request.
         voice = (req.voice or "").strip()
         if req.reference_audio or req.voice_design or self._stored_voice_name(voice):
@@ -147,7 +181,9 @@ class TTSService:
             return "kokoro"
         if PIPER_VOICE_RE.match(voice) and "piper" in self.engines:
             return "piper"
-        return self.default_engine()
+        name = self.default_engine()
+        self._check_kind(name, "speech", name)
+        return name
 
     def _stored_voice_name(self, voice: str | None) -> str | None:
         if not voice:
@@ -212,12 +248,10 @@ class TTSService:
         if req.model:
             name = MODEL_ALIASES.get(req.model.strip().lower())
             if name is None:
-                raise UserError(f"unknown model '{req.model}'. Sound models: {self.available('sound')}")
-            if name in self.engines and self.engines[name].kind != "sound":
-                raise UserError(f"'{req.model}' generates speech, not sound effects; use /v1/audio/speech")
+                raise self._unknown_model(req.model, "sound")
+            self._check_kind(name, "sound", req.model)
         else:
-            usable = self.available("sound")
-            name = DEFAULT_SOUND_ENGINE if DEFAULT_SOUND_ENGINE in usable or not usable else usable[0]
+            name = self._default_of("sound", DEFAULT_SOUND_ENGINE)
         limit = self._engine(name).spec.max_seconds  # type: ignore[attr-defined]
         if req.duration > limit:
             raise UserError(f"{PUBLIC_MODEL_NAMES[name]} generates at most {limit:g} seconds (asked for "
@@ -240,6 +274,37 @@ class TTSService:
 
         return await self._batch(reqs, build)
 
+    # ------------------------------------------------------------- speech to text
+    def route_asr(self, model: str | None) -> str:
+        key = (model or "").strip().lower()
+        if key in OPENAI_ASR_MODELS:
+            return self._default_of("asr", DEFAULT_ASR_ENGINE)
+        if key not in MODEL_ALIASES:
+            raise self._unknown_model(key, "asr", "whisper-1 or ")
+        self._check_kind(MODEL_ALIASES[key], "asr", model)  # type: ignore[arg-type]
+        return MODEL_ALIASES[key]
+
+    async def transcribe(self, audio: BinaryIO, model: str | None = None,
+                         language: str | None = None) -> TranscriptOutput:
+        """audio: an open audio or video file, in any format ffmpeg reads."""
+        name = self.route_asr(model)
+        engine = self._engine(name)
+        with tempfile.TemporaryDirectory(prefix="asr-") as tmp:
+            src, wav = Path(tmp) / "upload", Path(tmp) / "audio.wav"
+
+            def prepare() -> float:
+                with src.open("wb") as f:
+                    shutil.copyfileobj(audio, f)
+                return to_asr_wav(src, wav, engine.spec.max_seconds)  # type: ignore[attr-defined]
+
+            try:
+                seconds = await asyncio.to_thread(prepare)
+                out = await engine.transcribe(wav, language)  # type: ignore[attr-defined]
+            except ValueError as e:
+                raise UserError(str(e)) from e
+        return TranscriptOutput(text=out.text, language=out.language, duration=round(seconds, 3), engine=name)
+
+    # ------------------------------------------------------------- batches
     async def _batch(self, reqs: list, build) -> list[SpeechOutput | Exception]:
         """Run many requests: one job per engine, so each model loads once. Results keep the order of
         `reqs`; a failed item becomes an exception in its place and does not affect the others."""
@@ -283,7 +348,7 @@ class TTSService:
             "loaded": getattr(eng, "running", True),
             "installed": getattr(eng, "installed", True), "default_voice": eng.default_voice(),
             "default": engine == self.default_engine(),
-            **({"max_seconds": eng.spec.max_seconds} if eng.kind == "sound" else {}),  # type: ignore[attr-defined]
+            **({"max_seconds": eng.spec.max_seconds} if eng.kind != "speech" else {}),  # type: ignore[attr-defined]
         }
 
     async def list_models(self) -> list[dict]:

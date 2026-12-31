@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import logging
 import time
@@ -19,13 +20,14 @@ from .service import PUBLIC_MODEL_NAMES, TTSService, service
 
 log = logging.getLogger("chorus-tts.mcp")
 
-INSTRUCTIONS = """Local text-to-speech and sound-effects server with several engines (selected by `model`).
+INSTRUCTIONS = """Local text-to-speech, speech-to-text and sound-effects server with several engines (selected by `model`).
 Use list_models to see which engines are available and what each one supports (languages, voice cloning,
 style instructions), and list_voices to discover voices.
 Engines share one GPU and take turns, so a call may wait for others; the first call to an engine loads it
 and may take a while. To generate several clips, one batch call is faster than many single calls.
 Clone a voice once with register_voice, then use its name as `voice`.
-Audio is returned inline (base64) and as a download URL."""
+Use transcribe to turn a recording into text.
+Generated audio is returned inline (base64) and as a download URL."""
 
 # What to tell clients about each engine's `options`; engines that are not listed take none worth naming.
 OPTION_HINTS = {
@@ -39,26 +41,28 @@ OPTION_HINTS = {
 class ChorusMCP(MCPServer):
     """Fills the engine names into tool descriptions on every tools/list, so clients are only told
     about engines that are enabled and installed. Placeholders: <MODELS>, <CLONE_MODELS>, <ENGINES>,
-    <OPTIONS>, <SOUND_MODELS>. The sound tools are listed only when a sound model is available."""
+    <OPTIONS>, <SOUND_MODELS>, <ASR_MODELS>. Sound and speech-to-text tools are listed only when such a
+    model is available."""
 
-    SOUND_TOOLS = {"generate_sound_effect", "batch_generate_sound_effects"}
+    KIND_TOOLS = {"generate_sound_effect": "sound", "batch_generate_sound_effects": "sound", "transcribe": "asr"}
 
     async def list_tools(self):
         names = service.available("speech")
-        sound = [f"{PUBLIC_MODEL_NAMES[n]} (up to {service.engines[n].spec.max_seconds:g} s)"
-                 for n in service.available("sound")]
+        limited = {kind: [f"{PUBLIC_MODEL_NAMES[n]} (up to {service.engines[n].spec.max_seconds:g} s)"
+                          for n in service.available(kind)] for kind in ("sound", "asr")}
         clone = [PUBLIC_MODEL_NAMES[n] for n in names if service.engines[n].supports_clone]
         fill = {
             "<MODELS>": ", ".join(["tts-1 (default engine, auto-routed by voice)",
                                    *(PUBLIC_MODEL_NAMES[n] for n in names)]),
             "<CLONE_MODELS>": ", ".join(clone) or "none available",
             "<ENGINES>": ", ".join(names),
-            "<SOUND_MODELS>": ", ".join(sound),
+            "<SOUND_MODELS>": ", ".join(limited["sound"]),
+            "<ASR_MODELS>": ", ".join(limited["asr"]),
             "<OPTIONS>": "; ".join(OPTION_HINTS[n] for n in names if n in OPTION_HINTS) or "none for these engines",
         }
         tools = []
         for tool in await super().list_tools():
-            if tool.name in self.SOUND_TOOLS and not sound:
+            if tool.name in self.KIND_TOOLS and not limited[self.KIND_TOOLS[tool.name]]:
                 continue
             text = tool.description or ""
             for key, value in fill.items():
@@ -288,8 +292,23 @@ async def batch_generate_sound_effects(items: list[dict], format: str = "mp3",
 
 
 @mcp.tool()
+async def transcribe(audio: str, language: str | None = None, model: str | None = None) -> str:
+    """Turn the speech in an audio or video file into text. Returns the text, its language and the
+    length of the recording.
+
+    Args:
+        audio: The file as base64, data URI, or http(s) URL of the file itself (not of a web page). At most 30 MB.
+        language: The spoken language, e.g. en, zh, ja. Leave it out to detect it.
+        model: One of: <ASR_MODELS>. Leave it out for the default.
+    """
+    out = await service.transcribe(io.BytesIO(await load_audio_source(audio)), model, language)
+    return json.dumps({"text": out.text, "language": out.language, "duration_seconds": out.duration,
+                       "engine": out.engine}, ensure_ascii=False)
+
+
+@mcp.tool()
 async def list_models(language: str | None = None) -> str:
-    """List models (`type`: speech or sound) with description, license, supported languages and capabilities
+    """List models (`type`: speech, sound or asr) with description, license, supported languages and capabilities
     (voice_clone, instructions, loaded, default_voice).
 
     Args:

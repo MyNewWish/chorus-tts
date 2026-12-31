@@ -7,12 +7,14 @@ and only needs numpy. The main app talks to it over 127.0.0.1:
   GET  /voices      -> {"voices": [{"id", "name", "language", "gender", "description"}]}
   POST /synthesize  -> body {"items": [Item...]}
                        resp {"results": [{"ok", "sr", "channels", "audio" (b64 float32 LE, interleaved)}
+                                         | {"ok": true, "text", "language"}   (ASR engines)
                                          | {"ok": false, "error"}], "gpu_bytes": size of the model on the GPU}
   POST /park        -> move the model from the GPU to system memory; resp {"gpu_bytes": still held}
   POST /unpark      -> move it back
 
 Item keys: text, voice, language, instructions, speed, ref_audio (wav path), ref_text, voice_design,
 options (dict). Audio is mono unless the engine sets `stereo`.
+ASR engines get only audio (path of a 16 kHz mono wav) and language, and their synth returns a dict.
 Requests are handled one at a time (single thread) so GPU work never overlaps.
 """
 from __future__ import annotations
@@ -93,6 +95,10 @@ def move_off_gpu(root) -> list[tuple]:
     for owner, key in owners:
         _place(owner, key, "cpu")
     gc.collect()
+    # cuBLAS keeps an 8 MB workspace inside PyTorch's cache. It pins the block it lies in, which can be
+    # gigabytes after a long input; it is allocated again when needed.
+    if torch.cuda.is_initialized() and hasattr(torch._C, "_cuda_clearCublasWorkspaces"):
+        torch._C._cuda_clearCublasWorkspaces()
     torch.cuda.empty_cache()
     return owners
 
@@ -200,6 +206,8 @@ def to_mono_f32(wav) -> np.ndarray:
 
 
 def encode_result(o, stereo: bool) -> dict:
+    if isinstance(o, dict):
+        return {"ok": True, **o}
     # synth may return (wav, sr) or (wav, sr, speed_applied)
     wav, sr = o[0], o[1]
     channels = 1
