@@ -3,15 +3,21 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
+import time
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import AudioContent, TextContent
 
 from .audio import load_audio_source
+from .engines.worker import BusyError
 from .schemas import SoundRequest, SpeechRequest
 from .service import PUBLIC_MODEL_NAMES, TTSService, service
+
+log = logging.getLogger("chorus-tts.mcp")
 
 INSTRUCTIONS = """Local text-to-speech and sound-effects server with several engines (selected by `model`).
 Use list_models to see which engines are available and what each one supports (languages, voice cloning,
@@ -59,6 +65,28 @@ class ChorusMCP(MCPServer):
                 text = text.replace(key, value)
             tools.append(tool.model_copy(update={"description": text}))
         return tools
+
+    async def call_tool(self, name, arguments, context=None):
+        """Log every tool call; the access log only shows `POST /mcp`. Texts are the caller's data, so
+        only their length is logged. The library logs the reason of a failure."""
+        details = [f"{k}={arguments[k]!r:.80}" for k in ("model", "voice", "engine") if arguments.get(k)]
+        details += [f"{k}={len(arguments[k])} chars" for k in ("text", "prompt") if isinstance(arguments.get(k), str)]
+        if isinstance(arguments.get("items"), list):
+            details.append(f"items={len(arguments['items'])}")
+        call = " ".join([f"{name!r:.80}", *details])
+        log.info("tool %s started", call)
+        t0, outcome = time.monotonic(), "failed"
+        try:
+            result = await super().call_tool(name, arguments, context)
+            outcome = "done"
+            return result
+        except UnexpectedToolError as e:
+            # The library hides the reason of anything but a ToolError. These are meant for the caller.
+            if isinstance(e.__cause__, (ValueError, BusyError)):  # UserError is a ValueError
+                raise ToolError(f"{e}: {e.__cause__}") from e.__cause__
+            raise
+        finally:
+            log.info("tool %s %s in %.1fs", call, outcome, time.monotonic() - t0)
 
 
 mcp = ChorusMCP("chorus-tts", instructions=INSTRUCTIONS, version="1.0.0")
