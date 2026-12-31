@@ -169,6 +169,7 @@
         <li><code>clone_voice_speech</code>: speak with a voice cloned from a reference clip (URL or base64)</li>
         <li><code>design_voice_speech</code>: describe a voice in words (Qwen3 VoiceDesign, when enabled)</li>
         <li><code>batch_text_to_speech</code>: many items in one call</li>
+        <li><code>transcribe</code>: speech in an audio or video file to text (when a speech-to-text model is installed)</li>
         <li><code>generate_sound_effect</code>, <code>batch_generate_sound_effects</code>: sound effects from a description (when a sound model is installed)</li>
         <li><code>list_models</code>, <code>list_voices</code>: discover engines, languages and voices</li>
         <li><code>register_voice</code>, <code>delete_voice</code>: manage saved cloned voices</li>
@@ -364,7 +365,7 @@ function cardHtml(e) {
     ${e.notice ? `<div class="notice">${esc(e.notice)}</div>` : ""}
     ${e.env && e.env.shared_with.length ? `<div class="muted">Shares its program files with ${esc(e.env.shared_with.join(", "))}.</div>` : ""}
     ${busy ? `<div class="row"><span class="spinner"></span><span>${esc(e.job.action)} running…</span><button data-act="log" data-job="${e.job.id}">View log</button>${e.job.action === "uninstall" ? "" : `<button data-act="cancel" data-job="${e.job.id}">Cancel</button>`}</div>` : ""}
-    ${v ? `<div class="verify"><span class="chip ok">tested</span><span class="muted">${v.audio_seconds}s of audio in ${v.synth_seconds}s</span><audio controls src="${esc(v.url)}"></audio></div>` : ""}
+    ${v ? `<div class="verify"><span class="chip ok">tested</span><span class="muted">${v.audio_seconds}s of audio in ${v.synth_seconds}s</span><audio controls src="${esc(v.url)}"></audio>${v.transcript ? `<span class="muted">Heard: “${esc(v.transcript)}”</span>` : ""}</div>` : ""}
     <div class="row">
       ${state === "missing" ? btn("setup", "Install", "primary") : state === "broken" ? btn("setup", "Repair", "primary")
         : needConsent ? btn("consent", "Accept license…", "primary") : ""}
@@ -493,7 +494,7 @@ const MODEL_IDS = { qwen3: "qwen3-tts", kokoro: "kokoro", edge: "edge-tts", chat
   cosyvoice3: "cosyvoice3", f5: "f5-tts", piper: "piper", breezyvoice: "breezyvoice" };  // others: same as the name
 function fillEngineSelect() {
   const sel = $("#pg-engine"); const cur = sel.value;
-  const ready = engines.filter(usable);
+  const ready = engines.filter(e => usable(e) && e.type !== "asr");
   sel.innerHTML = ready.map(e => `<option value="${e.name}">${esc(e.title)}${e.type === "sound" ? " (sound effects)" : ""}</option>`).join("");
   if (ready.some(e => e.name === cur)) sel.value = cur;
   if (sel.value !== sel.dataset.loaded) loadVoices();

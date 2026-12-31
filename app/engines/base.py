@@ -28,6 +28,12 @@ class SynthResult:
 
 
 @dataclass
+class Transcript:
+    text: str
+    language: str | None                # code of the spoken language; None when nothing was said
+
+
+@dataclass
 class VoiceInfo:
     id: str
     engine: str
@@ -43,7 +49,7 @@ class VoiceInfo:
 
 class Engine(ABC):
     name: str = "base"
-    kind: str = "speech"                # speech | sound
+    kind: str = "speech"                # speech | sound | asr
     supports_clone: bool = False
     uses_gpu: bool = False
     description: str = ""

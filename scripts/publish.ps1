@@ -27,7 +27,7 @@ Set-Location (Split-Path $PSScriptRoot -Parent)
 $sha = (git rev-parse --short HEAD).Trim()
 if (git status --porcelain --untracked-files=no) { $sha = "$sha-dirty"; Write-Warning "Working tree has uncommitted changes" }
 $suffix = ""; $alias = "latest"
-if ($Full) { $suffix = "-full"; $alias = "full"; if (-not $ExtraEngines) { $ExtraEngines = "core chatterbox indextts cosyvoice f5 piper breezyvoice stableaudio" } }
+if ($Full) { $suffix = "-full"; $alias = "full"; if (-not $ExtraEngines) { $ExtraEngines = "core chatterbox indextts cosyvoice f5 piper breezyvoice stableaudio qwen3asr" } }
 $tags = @("$sha$suffix")
 if ($Version) { $tags += "$Version$suffix" }
 if (-not $NoLatest) { $tags += $alias }

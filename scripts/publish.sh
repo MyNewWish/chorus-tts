@@ -21,7 +21,7 @@ if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
 fi
 SUFFIX=""; ALIAS="latest"
 if [ -n "${FULL:-}" ]; then
-  SUFFIX="-full"; ALIAS="full"; EXTRA_ENGINES="${EXTRA_ENGINES:-core chatterbox indextts cosyvoice f5 piper breezyvoice stableaudio}"
+  SUFFIX="-full"; ALIAS="full"; EXTRA_ENGINES="${EXTRA_ENGINES:-core chatterbox indextts cosyvoice f5 piper breezyvoice stableaudio qwen3asr}"
 fi
 TAGS=("$SHA$SUFFIX")
 [ -n "${VERSION:-}" ] && TAGS+=("$VERSION$SUFFIX")

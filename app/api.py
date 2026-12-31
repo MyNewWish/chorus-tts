@@ -8,7 +8,7 @@ import re
 import zipfile
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, PlainTextResponse, Response
 
 from .config import settings
 from .engines.worker import BusyError
@@ -81,6 +81,25 @@ async def create_sound_effect_batch(req: SoundBatchRequest):
     return await _batch(req, service.sound_batch, "sound_effects")
 
 
+@router.post("/v1/audio/transcriptions")
+async def create_transcription(
+    file: UploadFile = File(..., description="Audio or video file"),
+    model: str | None = Form(None, description="whisper-1 (-> the default ASR engine), or an ASR model from /v1/models"),
+    language: str | None = Form(None, description="e.g. en, zh, Japanese. Detected when omitted"),
+    response_format: str = Form("json", description="json or text"),
+):
+    """Speech to text (OpenAI-compatible)."""
+    try:
+        if response_format not in ("json", "text"):
+            raise UserError(f"unsupported response_format '{response_format}'. Use json or text")
+        out = await service.transcribe(file.file, model, language)
+    except Exception as e:  # noqa: BLE001
+        raise _err(e) from e
+    if response_format == "text":
+        return PlainTextResponse(out.text)
+    return {"text": out.text, "language": out.language, "duration": out.duration, "model": out.engine}
+
+
 async def _batch(req: BatchRequest | SoundBatchRequest, run, kind: str):
     if not req.items:
         raise HTTPException(400, "items is empty")
@@ -129,10 +148,10 @@ async def get_model(model_id: str):
 
 @router.get("/v1/audio/languages")
 async def list_languages():
-    """Language code -> list of models that support it."""
+    """Language code -> list of models that can speak it."""
     langs: dict[str, list[str]] = {}
     for m in await service.list_models():
-        if m.get("type") == "sound":
+        if m.get("type") in ("sound", "asr"):
             continue
         for lang in m.get("languages", []):
             langs.setdefault(lang, []).append(m["id"])

@@ -9,7 +9,7 @@ services:
     ports:
       - "${CHORUS_PORT:-8555}:8000"             # host port 8555 -> container 8000
     environment:
-      ENGINES: ${ENGINES:-qwen3,kokoro,edge,chatterbox,indextts2,cosyvoice3,f5,piper,breezyvoice,stable-audio-3-sfx,stable-audio-open}
+      ENGINES: ${ENGINES:-qwen3,kokoro,edge,chatterbox,indextts2,cosyvoice3,f5,piper,breezyvoice,stable-audio-3-sfx,stable-audio-open,qwen3-asr}
       DEFAULT_ENGINE: ${DEFAULT_ENGINE:-qwen3}
       QWEN_MODEL_SIZE: ${QWEN_MODEL_SIZE:-1.7B}          # or 0.6B for less VRAM
       QWEN_ENABLE_DESIGN: ${QWEN_ENABLE_DESIGN:-false}   # true loads the 1.7B VoiceDesign model too

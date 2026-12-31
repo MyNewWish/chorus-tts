@@ -5,6 +5,7 @@ import base64
 import io
 import re
 import subprocess
+from pathlib import Path
 
 import httpx
 import numpy as np
@@ -52,6 +53,22 @@ def decode_audio(data: bytes, target_sr: int | None = None) -> tuple[np.ndarray,
     sr = target_sr or 24000
     raw = _ffmpeg(["-i", "pipe:0", "-ac", "1", "-ar", str(sr), "-f", "f32le", "pipe:1"], data)
     return np.frombuffer(raw, dtype=np.float32).copy(), sr
+
+
+def to_asr_wav(src: Path, dst: Path, max_seconds: float) -> float:
+    """Write the first audio track of an audio or video file as 16 kHz mono wav; returns its seconds.
+
+    Reads a file, not a pipe: most mp4 files have their index at the end."""
+    proc = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file",
+         "-t", str(max_seconds + 1), "-i", str(src), "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-f", "wav", str(dst)],
+        stdin=subprocess.DEVNULL, capture_output=True, check=False)
+    seconds = sf.info(dst).duration if proc.returncode == 0 else 0
+    if not seconds:
+        raise ValueError("could not read any audio from the file")
+    if seconds > max_seconds:
+        raise ValueError(f"the recording is too long: at most {max_seconds:g} seconds are supported")
+    return seconds
 
 
 def change_speed(wav: np.ndarray, sr: int, speed: float) -> np.ndarray:
@@ -109,13 +126,13 @@ async def load_audio_source(src: str, max_bytes: int = 30 * 1024 * 1024) -> byte
             r = await client.get(src)
             r.raise_for_status()
             if len(r.content) > max_bytes:
-                raise ValueError("reference audio too large")
+                raise ValueError(f"audio too large (at most {max_bytes >> 20} MB)")
             return r.content
     if src.startswith("data:"):
         src = src.split(",", 1)[1]
     data = base64.b64decode(src, validate=False)
     if len(data) > max_bytes:
-        raise ValueError("reference audio too large")
+        raise ValueError(f"audio too large (at most {max_bytes >> 20} MB)")
     return data
 
 

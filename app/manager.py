@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import io
 import json
 import logging
 import os
 import shutil
 import signal
+import subprocess
 import sys
 import time
 import uuid
@@ -156,6 +158,10 @@ CATALOG: dict[str, EngineEntry] = {e.name: e for e in [
                     "model_index.json", "projection_model/*", "scheduler/*", "text_encoder/*", "tokenizer/*",
                     "transformer/*", "vae/*", "LICENSE*")),),
                 sample="A wooden door creaks open slowly, then slams shut"),
+    EngineEntry("qwen3-asr", "worker", "Qwen3-ASR 1.7B", env="qwen3asr",
+                licenses=(License("Apache-2.0", "https://huggingface.co/Qwen/Qwen3-ASR-1.7B"),),
+                weights=(Weights("Qwen/Qwen3-ASR-1.7B"),),
+                sample="Hello! This sentence checks that speech is turned into text."),
 ]}
 
 
@@ -319,6 +325,11 @@ class Job:
         return {"id": self.id, "engine": self.engine, "action": self.action, "status": self.status,
                 "started": self.started, "finished": self.finished, "result": self.result, "error": self.error,
                 "log": lines[-tail:] if tail else lines}
+
+
+def _espeak(text: str) -> bytes:
+    """A spoken wav of `text`, robotic but clear."""
+    return subprocess.run(["espeak-ng", "--stdout", text], capture_output=True, check=True).stdout
 
 
 async def _stop(name: str) -> None:
@@ -637,12 +648,24 @@ class EngineManager:
 
     async def _verify(self, job: Job, service, e: EngineEntry, public: str, t0: float) -> dict:
         from .schemas import SoundRequest, SpeechRequest
+        from .service import SpeechOutput
 
         await service.engines[e.name].load()
         load_s = time.time() - t0
-        job.write(f"loaded in {load_s:.1f}s; generating: {e.sample!r}")
+        kind = service.engines[e.name].kind
+        # An ASR engine needs a recording. espeak-ng is in the image, so no other engine has to be installed.
+        clip = await asyncio.to_thread(_espeak, e.sample) if kind == "asr" else b""
+        job.write(f"loaded in {load_s:.1f}s; {'transcribing' if clip else 'generating'}: {e.sample!r}")
         t1 = time.time()
-        if service.engines[e.name].kind == "sound":
+        transcript = None
+        if kind == "asr":
+            heard = await service.transcribe(io.BytesIO(clip), public)
+            if not heard.text:
+                raise RuntimeError("the engine heard nothing in the sample recording")
+            transcript = heard.text
+            job.write(f"heard: {transcript!r}")
+            out = SpeechOutput(data=clip, media_type="audio/wav", fmt="wav", engine=e.name, duration=heard.duration)
+        elif kind == "sound":
             out = await service.sound(SoundRequest(model=public, prompt=e.sample))
         else:
             out = await service.speak(SpeechRequest(model=public, input=e.sample))
@@ -651,7 +674,7 @@ class EngineManager:
         res = {"ok": True, "at": time.time(), "load_seconds": round(load_s, 1),
                "synth_seconds": round(synth_s, 2), "audio_seconds": out.duration,
                "rtf": round(synth_s / out.duration, 2) if out.duration else None,
-               "url": service.file_url(fid), "text": e.sample}
+               "url": service.file_url(fid), "text": e.sample, "transcript": transcript}
         job.write(f"✔ {out.duration:.1f}s of audio in {synth_s:.1f}s (RTF {res['rtf']})")
         self._set_verify(e.name, res)
         return res

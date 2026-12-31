@@ -34,7 +34,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # By default NONE are baked in: install them at runtime from the /ui engine manager,
 # which runs the same recipes into the /data volume. To bake some or all into the
 # image (offline / air-gapped deployments), list them in EXTRA_ENGINES, e.g.
-#   --build-arg EXTRA_ENGINES="core chatterbox indextts cosyvoice f5 piper breezyvoice stableaudio"
+#   --build-arg EXTRA_ENGINES="core chatterbox indextts cosyvoice f5 piper breezyvoice stableaudio qwen3asr"
 # ---------------------------------------------------------------------------
 ARG EXTRA_ENGINES=""
 ENV ENVS_DIR=/opt/envs UV_PYTHON_INSTALL_DIR=/opt/uv-python UV_PYTHON_PREFERENCE=only-managed
