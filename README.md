@@ -107,6 +107,7 @@ Open **http://localhost:8555/ui**. The tabs are:
   * **Enabled / Disabled** shows or hides an engine in the API and MCP right away. Its files stay on disk.
   * **Uninstall** deletes an engine and its model to free disk space. Your cloned voices are kept.
 * **Playground:** pick any installed voice or sound engine and type text, or describe a sound. You can choose a voice, style instructions and speed, or upload a reference clip to clone a voice.
+* **Jobs:** past installs and tests with their logs. **Clear logs and generated audio** deletes those logs and all generated audio files; engines, models and cloned voices are kept. Generated files are also deleted by themselves after a day.
 * **Connect:** ready-to-paste setup for Claude Code, Claude Desktop, Cursor, VS Code and curl, with a **Test connection** button.
 
 ## Engines

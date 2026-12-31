@@ -421,6 +421,14 @@ class TTSService:
         (settings.outputs_dir / fid).write_bytes(out.data)
         return fid
 
+    def clear_outputs(self) -> tuple[int, int]:
+        """Delete all generated files; returns how many, and their size in bytes."""
+        files = [p for p in settings.outputs_dir.iterdir() if p.is_file()]
+        size = sum(p.stat().st_size for p in files)
+        for p in files:
+            p.unlink(missing_ok=True)
+        return len(files), size
+
     def file_url(self, fid: str) -> str:
         return f"{settings.public_base_url}/files/{fid}" if settings.public_base_url else f"/files/{fid}"
 

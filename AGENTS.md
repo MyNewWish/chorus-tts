@@ -79,7 +79,7 @@ A change is **done** when both smoke tests are green against a running container
 
 - `python scripts/smoke_test.py http://localhost:8000 <out_dir>` must end with `ALL OK`. It needs Qwen3 and Kokoro installed and covers cloning, batches (also with several models), the GPU being free afterwards, and MCP.
 - For every worker engine you touched (ASR engines: `smoke_asr.py` below instead of `smoke_extra.py`): run Install and Test in `/ui` (or `setup` and `verify` through `/admin`); each job must end `succeeded`. Then `python scripts/smoke_extra.py http://localhost:8000 <out_dir> <engine...>` must end with `FAILURES: 0`. Engines that need license acceptance only run after someone accepts it; don't accept a license on the user's behalf.
-- After changing the engine manager, `/admin` or MCP tool descriptions: `python scripts/smoke_admin.py http://localhost:8000` must end with `ALL OK`. It uninstalls and reinstalls Piper, so Piper's license must already be accepted.
+- After changing the engine manager, `/admin` or MCP tool descriptions: `python scripts/smoke_admin.py http://localhost:8000` must end with `ALL OK`. It uninstalls and reinstalls Piper, so Piper's license must already be accepted. It also deletes all generated files and job logs, and `smoke_test.py` replaces the saved voice `testvoice`: use a separate data volume when another server uses `chorus-tts-data`.
 - After changing speech to text: `docker exec chorus-tts-test python scripts/smoke_asr.py http://localhost:8000 /tmp/asr` must end with `ALL OK`. It needs Kokoro and the ASR engine.
 - Check `docker logs chorus-tts-test` for tracebacks. After a batching change, also check that the logged `qwen3 ... batch=N` sizes are greater than 1.
 

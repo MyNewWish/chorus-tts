@@ -441,10 +441,23 @@ class EngineManager:
             "notice": e.notice, "gated": e.gated,
             "model_pages": [f"https://huggingface.co/{w.repo}" for w in e.weights] if e.gated else [],
             "job": job.as_dict(tail=0) if job else None,
-            "last_verify": self.verify_results.get(name),
+            "last_verify": self._last_verify(name),
         }
 
+    def _last_verify(self, name: str) -> dict | None:
+        res = self.verify_results.get(name)
+        if res and not (settings.outputs_dir / res["url"].rsplit("/", 1)[-1]).is_file():
+            return {**res, "url": None}     # the clip was cleared or has expired
+        return res
+
     # ---------------------------------------------------------------- jobs
+    def clear_jobs(self) -> int:
+        """Forget all finished jobs and their logs; returns how many."""
+        done = [j.id for j in self.jobs.values() if j.status != "running"]
+        for i in done:
+            del self.jobs[i]
+        return len(done)
+
     def start(self, name: str, action: str, coro_fn) -> Job:
         if name in self.active:
             raise RuntimeError(f"{name} is busy ({self.active[name].action}); wait for job {self.active[name].id}")

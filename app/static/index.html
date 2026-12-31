@@ -128,7 +128,10 @@
     </div>
   </section>
 
-  <section id="tab-jobs" hidden><div id="jobs"></div></section>
+  <section id="tab-jobs" hidden>
+    <div class="row" style="margin-bottom:14px"><button id="clear">Clear logs and generated audio</button><span id="clear-status" class="muted"></span></div>
+    <div id="jobs"></div>
+  </section>
 
   <section id="tab-connect" hidden>
     <div class="card connect">
@@ -268,6 +271,7 @@ function renderSys(s) {
   $("#sys").innerHTML = parts.join("");
   const b = [];
   if (!s.api_key_set) b.push(`<div class="banner">No <b>API_KEY</b> is set: anyone who can reach this server can install engines and download models. Set <code>API_KEY</code> for shared deployments.</div>`);
+  $("#clear").hidden = !s.admin_enabled;
   if (!s.admin_enabled) b.push(`<div class="banner">Admin actions are disabled (ADMIN_ENABLED=false). This page is read-only.</div>`);
   $("#banners").innerHTML = b.join("");
 }
@@ -365,7 +369,7 @@ function cardHtml(e) {
     ${e.notice ? `<div class="notice">${esc(e.notice)}</div>` : ""}
     ${e.env && e.env.shared_with.length ? `<div class="muted">Shares its program files with ${esc(e.env.shared_with.join(", "))}.</div>` : ""}
     ${busy ? `<div class="row"><span class="spinner"></span><span>${esc(e.job.action)} running…</span><button data-act="log" data-job="${e.job.id}">View log</button>${e.job.action === "uninstall" ? "" : `<button data-act="cancel" data-job="${e.job.id}">Cancel</button>`}</div>` : ""}
-    ${v ? `<div class="verify"><span class="chip ok">tested</span><span class="muted">${v.audio_seconds}s of audio in ${v.synth_seconds}s</span><audio controls src="${esc(v.url)}"></audio>${v.transcript ? `<span class="muted">Heard: “${esc(v.transcript)}”</span>` : ""}</div>` : ""}
+    ${v ? `<div class="verify"><span class="chip ok">tested</span><span class="muted">${v.audio_seconds}s of audio in ${v.synth_seconds}s</span>${v.url ? `<audio controls src="${esc(v.url)}"></audio>` : ""}${v.transcript ? `<span class="muted">Heard: “${esc(v.transcript)}”</span>` : ""}</div>` : ""}
     <div class="row">
       ${state === "missing" ? btn("setup", "Install", "primary") : state === "broken" ? btn("setup", "Repair", "primary")
         : needConsent ? btn("consent", "Accept license…", "primary") : ""}
@@ -488,6 +492,17 @@ async function loadJobs() {
     $("#jobs").querySelectorAll("button[data-job]").forEach(b => b.onclick = () => openLog(b.dataset.job));
   } catch (err) { $("#jobs").innerHTML = `<p class="err">${esc(err.message)}</p>`; }
 }
+
+$("#clear").onclick = async () => {
+  if (!confirm("Delete all generated audio files and the logs of finished jobs? Download links given out earlier stop working, and this cannot be undone.\n\nEngines, models and cloned voices are kept.")) return;
+  $("#clear").disabled = true;
+  try {
+    const r = await api("/admin/clear", { method: "POST" }).then(r => r.json());
+    $("#clear-status").textContent = `Deleted: audio files ${r.files} (${gb(r.bytes)}), job logs ${r.jobs}.`;
+  } catch (err) { $("#clear-status").textContent = err.message; }
+  $("#clear").disabled = false;
+  loadJobs(); refresh();
+};
 
 // ------------------------------------------------------------------ playground
 const MODEL_IDS = { qwen3: "qwen3-tts", kokoro: "kokoro", edge: "edge-tts", chatterbox: "chatterbox", indextts2: "indextts2",
