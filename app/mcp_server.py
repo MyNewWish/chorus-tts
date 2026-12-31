@@ -295,21 +295,26 @@ async def batch_generate_sound_effects(items: list[dict], format: str = "mp3",
 
 
 @mcp.tool()
-async def transcribe(ctx: Context, audio: str, language: str | None = None, model: str | None = None) -> str:
-    """Turn the speech in an audio or video file into text. Returns the text, its language and the
+async def transcribe(ctx: Context, audio: str | None = None, url: str | None = None, language: str | None = None,
+                     model: str | None = None) -> str:
+    """Turn the speech in an audio or video file, or behind a link, into text. Returns the text, its language and the
     length of the recording.
 
     Args:
         audio: An http(s) URL of the file itself (not of a web page), or the file as base64 or data URI. Use a
             URL for anything over 40 MB. Long recordings take minutes.
+        url: Instead of audio: link to the page of one video or podcast episode, e.g. on YouTube. Needs the
+            yt-dlp add-on on the server.
         language: The spoken language, e.g. en, zh, ja. Leave it out to detect it.
         model: One of: <ASR_MODELS>. Leave it out for the default.
     """
     async def run():
+        if audio is None:
+            return await service.transcribe(None, model, language, url)
         with tempfile.TemporaryFile() as f:
             await fetch_audio_source(audio, f, settings.asr_max_upload_mb << 20)
             f.seek(0)
-            return await service.transcribe(f, model, language)
+            return await service.transcribe(f, model, language, url)
 
     try:
         out = await until_disconnect(ctx.request_context.request, run())

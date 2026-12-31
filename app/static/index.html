@@ -105,7 +105,7 @@
     <button data-tab="connect">Connect (MCP &amp; API)</button>
   </nav>
 
-  <section id="tab-engines"><div id="welcome"></div><div class="row filter" id="filter" role="group" aria-label="Filter engines by type"></div><div class="grid" id="engines"></div></section>
+  <section id="tab-engines"><div id="welcome"></div><div class="row filter" id="filter" role="group" aria-label="Filter engines by type"></div><div class="grid" id="engines"></div><div id="links" style="margin-top:14px"></div></section>
 
   <section id="tab-playground" hidden>
     <div class="play">
@@ -172,7 +172,7 @@
         <li><code>clone_voice_speech</code>: speak with a voice cloned from a reference clip (URL or base64)</li>
         <li><code>design_voice_speech</code>: describe a voice in words (Qwen3 VoiceDesign, when enabled)</li>
         <li><code>batch_text_to_speech</code>: many items in one call</li>
-        <li><code>transcribe</code>: speech in an audio or video file to text (when a speech-to-text model is installed)</li>
+        <li><code>transcribe</code>: speech in an audio or video file, or behind a link, to text (when a speech-to-text model is installed)</li>
         <li><code>generate_sound_effect</code>, <code>batch_generate_sound_effects</code>: sound effects from a description (when a sound model is installed)</li>
         <li><code>list_models</code>, <code>list_voices</code>: discover engines, languages and voices</li>
         <li><code>register_voice</code>, <code>delete_voice</code>: manage saved cloned voices</li>
@@ -241,17 +241,17 @@ document.querySelectorAll("nav.tabs button").forEach(b => b.onclick = () => {
 });
 
 // ------------------------------------------------------------------ engines
-let engines = [];
+let engines = [], ytdlp = null;
 let pollTimer = null;
 
 async function refresh() {
   try {
-    const [sys, list] = await Promise.all([api("/admin/system").then(r => r.json()), api("/admin/engines").then(r => r.json())]);
-    engines = list.data;
+    const [sys, list, addon] = await Promise.all(["system", "engines", "yt-dlp"].map(p => api("/admin/" + p).then(r => r.json())));
+    engines = list.data; ytdlp = addon;
     renderSys(sys);
     renderEngines();
     fillEngineSelect();
-    const busy = engines.some(e => e.job);
+    const busy = ytdlp.job || engines.some(e => e.job);
     clearTimeout(pollTimer);
     pollTimer = setTimeout(refresh, busy ? 2500 : 15000);
   } catch (e) {
@@ -316,6 +316,7 @@ function renderFilter() {
     + types.map(t => button(t, TYPE_LABELS[t] || t, engines.filter(e => e.type === t).length)).join("");
   const box = $("#filter");
   if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
+  $("#links").hidden = !["all", "asr"].includes(typeFilter);
   [...$("#engines").children].forEach((el, i) => el.hidden = typeFilter !== "all" && engines[i].type !== typeFilter);
 }
 
@@ -332,7 +333,21 @@ $("#filter").addEventListener("click", (ev) => {
 function renderEngines() {
   renderWelcome();
   renderCards();
+  renderLinks();
   renderFilter();
+}
+
+// The yt-dlp add-on: a companion of the speech-to-text engines, not an engine.
+function renderLinks() {
+  const job = ytdlp.job, off = sysInfo.admin_enabled && !job ? "" : "disabled";
+  const button = (act, label, cls = "") => `<button class="${cls}" data-act="${act}" ${off}>${label}</button>`;
+  const html = `<div class="card"><h3>Transcribe from links</h3>
+    <div class="desc">Lets speech to text take the link of a video or podcast episode, such as YouTube. Uses yt-dlp. If a site stops working, update it. Only download what you are allowed to.</div>
+    <div class="chips"><span class="chip ${ytdlp.installed ? "ok" : ""}">${ytdlp.installed ? `installed · yt-dlp ${esc(ytdlp.version)}` : "not installed"}</span></div>
+    ${job ? `<div class="row"><span class="spinner"></span><span>${esc(job.action)} running…</span><button data-act="log" data-job="${job.id}">View log</button></div>` : ""}
+    <div class="row">${ytdlp.installed ? button("yt-update", "Update") + button("yt-uninstall", "Uninstall", "danger") : button("yt-install", "Install", "primary")}</div></div>`;
+  const box = $("#links");
+  if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
 }
 
 function renderCards() {
@@ -393,6 +408,15 @@ $("#tab-engines").addEventListener("click", async (ev) => {
   const name = b.dataset.e, act = b.dataset.act;
   const e = engines.find(x => x.name === name);
   if (act === "log") return openLog(b.dataset.job);
+  if (act.startsWith("yt-")) {
+    if (act === "yt-uninstall" && !confirm("Uninstall yt-dlp? Links can then no longer be transcribed; files still can.")) return;
+    b.disabled = true;
+    try {
+      const job = await api("/admin/yt-dlp", { method: act === "yt-uninstall" ? "DELETE" : "POST" }).then(r => r.json());
+      if (act !== "yt-uninstall") openLog(job.id);
+    } catch (err) { alert(err.message); }
+    return refresh();
+  }
   if (act === "cancel") { b.disabled = true; return cancelJob(b.dataset.job); }
   if (act === "consent" || (act === "setup" && (e.consent_required && !e.consent_given || e.gated && !(sysInfo && sysInfo.hf_token)))) return openConsent(e, act === "setup");
   if (act === "uninstall") {

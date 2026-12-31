@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, SecretStr
 
+from . import links
 from .config import settings
 from .engines.worker import WorkerProcessEngine, gpu_memory
 from .engines.worker import manager as workers
@@ -197,6 +198,24 @@ async def delete_weights(name: str):
     if name in manager.active:
         raise HTTPException(409, f"{name} is busy")
     return await manager.remove_weights(name, service.engines.get(name))
+
+
+@router.get("/yt-dlp")
+async def ytdlp_status():
+    """The add-on for transcribing from links."""
+    job = manager.active.get("yt-dlp")
+    return {**links.status(), "job": job.as_dict(tail=0) if job else None}
+
+
+@router.post("/yt-dlp")
+async def ytdlp_install():
+    """Install the add-on, or update it to the latest release."""
+    return _start("yt-dlp", "update" if links.status()["installed"] else "install", links.install)
+
+
+@router.delete("/yt-dlp")
+async def ytdlp_uninstall():
+    return _start("yt-dlp", "uninstall", links.uninstall)
 
 
 @router.post("/clear")
