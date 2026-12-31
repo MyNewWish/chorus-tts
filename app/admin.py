@@ -199,6 +199,14 @@ async def delete_weights(name: str):
     return await manager.remove_weights(name, service.engines.get(name))
 
 
+@router.post("/clear")
+async def clear():
+    """Delete all generated audio and the logs of finished jobs. Engines, models and cloned voices are kept."""
+    _guard()
+    files, size = await asyncio.to_thread(service.clear_outputs)
+    return {"files": files, "bytes": size, "jobs": manager.clear_jobs()}
+
+
 @router.get("/jobs")
 async def list_jobs():
     return {"data": [j.as_dict(tail=0) for j in reversed(list(manager.jobs.values()))]}

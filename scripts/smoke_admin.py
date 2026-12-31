@@ -1,13 +1,14 @@
 """Smoke test for the engine controls behind /ui: disable, enable, uninstall, install, test.
 
-(also: cancelling jobs, bad Hugging Face tokens)
+(also: cancelling jobs, clearing files and logs, bad Hugging Face tokens)
 
 usage: python scripts/smoke_admin.py [base_url] [engine]
 Uninstalls and reinstalls the engine (default: piper, the smallest), so its license must already be
-accepted. Requires only httpx.
+accepted. Deletes all generated files and job logs: do not run it against a data volume you use. Requires only httpx.
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 import time
@@ -105,6 +106,22 @@ job("POST", "/setup")
 print("ok  install again (repair)")
 job("POST", "/verify")
 check(True)
+assert c.get(status()["last_verify"]["url"]).status_code == 200, "the clip of the test"
+voices = c.get("/v1/audio/voices", params={"engine": "clone"}).json()["data"]
+out = mcp("tools/call", name="text_to_speech", arguments={"text": "Soon gone.", "model": ENG, "include_audio": False})
+url = json.loads(out["content"][0]["text"])["url"]
+assert c.get(url).status_code == 200, url
+cleared = c.post("/admin/clear")
+assert cleared.status_code == 200 and cleared.json()["files"] >= 2 and cleared.json()["bytes"] > 0, cleared.text
+assert c.get(url).status_code == 404 and c.get("/admin/jobs").json()["data"] == [], "files and job logs must be gone"
+assert status()["last_verify"]["url"] is None, "still tested, but there is nothing to play"
+assert status()["env"]["installed"] and c.get("/v1/audio/voices", params={"engine": "clone"}).json()["data"] == voices
+job_id = c.post(f"/admin/engines/{ENG}/verify").json()["id"]
+c.post("/admin/clear")
+assert c.get(f"/admin/jobs/{job_id}").status_code == 200, "a running job keeps its log"
+while c.get(f"/admin/jobs/{job_id}").json()["status"] == "running":
+    time.sleep(0.5)
+print("ok  clear generated files and job logs")
 for body, status in ((b'{"token": ""}', 400), (b'{"token": "hf_not_a_token"}', 400)):
     r = c.put("/admin/hf-token", content=body, headers={"Content-Type": "application/json"})
     assert r.status_code == status and "hf_not" not in r.text, r.text
