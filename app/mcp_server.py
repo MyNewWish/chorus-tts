@@ -14,6 +14,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import AudioContent, TextContent
 from starlette.requests import ClientDisconnect
 
+from . import links
 from .audio import fetch_audio_source, load_audio_source
 from .config import settings
 from .disconnect import until_disconnect
@@ -45,7 +46,7 @@ class ChorusMCP(MCPServer):
     """Fills the engine names into tool descriptions on every tools/list, so clients are only told
     about engines that are enabled and installed. Placeholders: <MODELS>, <CLONE_MODELS>, <ENGINES>,
     <OPTIONS>, <SOUND_MODELS>, <ASR_MODELS>. Sound and speech-to-text tools are listed only when such a
-    model is available."""
+    model is available, and download_video only with the yt-dlp add-on."""
 
     KIND_TOOLS = {"generate_sound_effect": "sound", "batch_generate_sound_effects": "sound", "transcribe": "asr"}
 
@@ -66,6 +67,8 @@ class ChorusMCP(MCPServer):
         tools = []
         for tool in await super().list_tools():
             if tool.name in self.KIND_TOOLS and not limited[self.KIND_TOOLS[tool.name]]:
+                continue
+            if tool.name == "download_video" and not links.status()["installed"]:
                 continue
             text = tool.description or ""
             for key, value in fill.items():
@@ -331,6 +334,20 @@ async def transcribe(ctx: Context, audio: str | None = None, url: str | None = N
     elif timed:
         res["subtitles"] = out.subtitles(response_format)
     return json.dumps(res, ensure_ascii=False)
+
+
+@mcp.tool()
+async def download_video(ctx: Context, url: str) -> str:
+    """Download the video at a link (up to 1080p). Returns a `url` to the file, which is kept for a day, with its
+    title, duration in seconds and bytes. To get what is said in it, use transcribe instead.
+
+    Args:
+        url: Link to the page of one video, e.g. on YouTube.
+    """
+    try:
+        return json.dumps(await until_disconnect(ctx.request_context.request, service.download_video(url)), ensure_ascii=False)
+    except ClientDisconnect as e:
+        raise ToolError(str(e)) from e
 
 
 @mcp.tool()

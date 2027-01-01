@@ -45,6 +45,7 @@ DISABLED_FILE = settings.data_dir / "disabled.json"  # engines switched off in /
 @dataclass(frozen=True)
 class Weights:
     repo: str
+    gb: float | None = None               # disk space, shown before the install; None: not known
     local_dir: str | None = None          # under /data/models; None -> HF cache
     allow_patterns: tuple[str, ...] | None = None
 
@@ -88,7 +89,15 @@ class EngineEntry:
 
 
 def _qwen_weights() -> tuple[Weights, ...]:
-    return tuple(Weights(r) for r in settings.qwen_model_ids().values())
+    return tuple(Weights(r, QWEN_TTS_GB.get(r)) for r in settings.qwen_model_ids().values())
+
+
+QWEN_TTS_GB = {"Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice": 4.5, "Qwen/Qwen3-TTS-12Hz-1.7B-Base": 4.5,
+               "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign": 4.5, "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice": 2.5,
+               "Qwen/Qwen3-TTS-12Hz-0.6B-Base": 2.5}
+# Measured disk space of each env with its source checkout.
+ENV_GB = {"core": 7.2, "chatterbox": 6.2, "indextts": 8.7, "cosyvoice": 6.6, "f5": 7.9, "breezyvoice": 8.3,
+          "piper": 0.2, "stableaudio": 6.5, "qwen3asr": 6.8, "whisper": 1.4, "onnxasr": 0.2}
 
 
 STABILITY = License(
@@ -96,7 +105,7 @@ STABILITY = License(
     summary="Free for research and non-commercial use, and for commercial use by people and organizations with "
             "less than USD 1 million in annual revenue. Above that you need an Enterprise license.")
 ASR_SAMPLE = "Hello! This sentence checks that speech is turned into text."
-QWEN_ALIGNER = Weights("Qwen/Qwen3-ForcedAligner-0.6B")     # word times; both sizes of Qwen3-ASR use it
+QWEN_ALIGNER = Weights("Qwen/Qwen3-ForcedAligner-0.6B", 1.8)     # word times; both sizes of Qwen3-ASR use it
 ONNX_ASR_FILES = ("config.json", "vocab.txt", "README.md", "LICENSE*")
 CATALOG: dict[str, EngineEntry] = {e.name: e for e in [
     EngineEntry("qwen3", "worker", "Qwen3-TTS", env="core",
@@ -104,13 +113,13 @@ CATALOG: dict[str, EngineEntry] = {e.name: e for e in [
                 weights=_qwen_weights()),
     EngineEntry("kokoro", "worker", "Kokoro-82M", env="core",
                 licenses=(License("Apache-2.0", "https://huggingface.co/hexgrad/Kokoro-82M"),),
-                weights=(Weights("hexgrad/Kokoro-82M"),)),
+                weights=(Weights("hexgrad/Kokoro-82M", 0.4),)),
     EngineEntry("edge", "builtin", "Edge TTS",
                 licenses=(License("Microsoft online service terms", "https://github.com/rany2/edge-tts"),),
                 notice="Online service: the text you synthesize is sent to Microsoft. No local weights."),
     EngineEntry("chatterbox", "worker", "Chatterbox (multilingual)", env="chatterbox",
                 licenses=(License("MIT", "https://huggingface.co/ResembleAI/chatterbox"),),
-                weights=(Weights("ResembleAI/chatterbox", allow_patterns=(
+                weights=(Weights("ResembleAI/chatterbox", 3.2, allow_patterns=(
                     "ve.pt", "t3_mtl23ls_v2.safetensors", "s3gen.pt", "grapheme_mtl_merged_expanded_v1.json",
                     "conds.pt", "Cangjie5_TC.json")),),
                 notice="Every output carries an imperceptible Perth watermark (Resemble AI)."),
@@ -123,22 +132,22 @@ CATALOG: dict[str, EngineEntry] = {e.name: e for e in [
                     License("CC-BY-NC-4.0 (Amphion MaskGCT semantic codec)", "https://huggingface.co/amphion/MaskGCT",
                             consent=True, summary="IndexTTS-2 loads the MaskGCT codec, which is non-commercial."),
                 ),
-                weights=(Weights("IndexTeam/IndexTTS-2", local_dir="IndexTTS-2"),),
+                weights=(Weights("IndexTeam/IndexTTS-2", 11.4, local_dir="IndexTTS-2"),),
                 weights_note="Auxiliary models (MaskGCT codec, w2v-BERT 2.0, CAMPPlus, BigVGAN) download on "
                              "first use."),
     EngineEntry("cosyvoice3", "worker", "Fun-CosyVoice3 0.5B", env="cosyvoice", src="CosyVoice",
                 licenses=(License("Apache-2.0", "https://huggingface.co/FunAudioLLM/Fun-CosyVoice3-0.5B-2512"),),
-                weights=(Weights("FunAudioLLM/Fun-CosyVoice3-0.5B-2512", local_dir="Fun-CosyVoice3-0.5B-2512"),)),
+                weights=(Weights("FunAudioLLM/Fun-CosyVoice3-0.5B-2512", 9.8, local_dir="Fun-CosyVoice3-0.5B-2512"),)),
     EngineEntry("f5", "worker", "F5-TTS v1", env="f5",
                 licenses=(License("CC-BY-NC-4.0 (weights)", "https://huggingface.co/SWivid/F5-TTS", consent=True,
                                   summary="Pretrained weights are non-commercial (trained on the Emilia dataset)."),),
-                weights=(Weights("SWivid/F5-TTS", allow_patterns=("F5TTS_v1_Base/*",)),
-                         Weights("charactr/vocos-mel-24khz")),
+                weights=(Weights("SWivid/F5-TTS", 1.4, allow_patterns=("F5TTS_v1_Base/*",)),
+                         Weights("charactr/vocos-mel-24khz", 0.1)),
                 weights_note="Without a reference transcript, F5 also downloads a Whisper model for ASR.",
                 extras=("hf/hub/models--openai--whisper-large-v3-turbo",)),
     EngineEntry("breezyvoice", "worker", "BreezyVoice (MediaTek Breeze TTS)", env="breezyvoice", src="BreezyVoice",
                 licenses=(License("Apache-2.0", "https://huggingface.co/MediaTek-Research/BreezyVoice"),),
-                weights=(Weights("MediaTek-Research/BreezyVoice-300M"),),
+                weights=(Weights("MediaTek-Research/BreezyVoice-300M", 3.2),),
                 weights_note="The G2PW polyphone model and whisper-base (ASR fallback) download on first use.",
                 extras=("hf/hub/models--openai--whisper-base",),
                 sample="今天天氣真好，我們一起去台北一零一看看吧。"),
@@ -152,38 +161,38 @@ CATALOG: dict[str, EngineEntry] = {e.name: e for e in [
                     "Gemma Terms of Use (text encoder)", "https://ai.google.dev/gemma/terms", consent=True,
                     summary="The model reads prompts with Google's T5Gemma, which has its own terms and "
                             "prohibited uses.")),
-                weights=(Weights("stabilityai/stable-audio-3-small-sfx", allow_patterns=(
+                weights=(Weights("stabilityai/stable-audio-3-small-sfx", 3.5, allow_patterns=(
                     "model_config.json", "model.safetensors", "t5gemma-b-b-ul2/*", "LICENSE*", "NOTICE")),),
                 sample="Heavy rain on a tin roof with distant thunder"),
     EngineEntry("stable-audio-open", "worker", "Stable Audio Open 1.0", env="stableaudio", gated=True,
                 licenses=(STABILITY,),
-                weights=(Weights("stabilityai/stable-audio-open-1.0", allow_patterns=(
+                weights=(Weights("stabilityai/stable-audio-open-1.0", 5.3, allow_patterns=(
                     "model_index.json", "projection_model/*", "scheduler/*", "text_encoder/*", "tokenizer/*",
                     "transformer/*", "vae/*", "LICENSE*")),),
                 sample="A wooden door creaks open slowly, then slams shut"),
     EngineEntry("qwen3-asr", "worker", "Qwen3-ASR 1.7B", env="qwen3asr",
                 licenses=(License("Apache-2.0", "https://huggingface.co/Qwen/Qwen3-ASR-1.7B"),),
-                weights=(Weights("Qwen/Qwen3-ASR-1.7B"), QWEN_ALIGNER), sample=ASR_SAMPLE),
+                weights=(Weights("Qwen/Qwen3-ASR-1.7B", 4.7), QWEN_ALIGNER), sample=ASR_SAMPLE),
     EngineEntry("qwen3-asr-0.6b", "worker", "Qwen3-ASR 0.6B", env="qwen3asr",
                 licenses=(License("Apache-2.0", "https://huggingface.co/Qwen/Qwen3-ASR-0.6B"),),
-                weights=(Weights("Qwen/Qwen3-ASR-0.6B"), QWEN_ALIGNER), sample=ASR_SAMPLE),
+                weights=(Weights("Qwen/Qwen3-ASR-0.6B", 1.9), QWEN_ALIGNER), sample=ASR_SAMPLE),
     EngineEntry("whisper-turbo", "worker", "Whisper turbo", env="whisper",
                 licenses=(License("MIT", "https://huggingface.co/openai/whisper-large-v3-turbo"),),
-                weights=(Weights("deepdml/faster-whisper-large-v3-turbo-ct2"),), sample=ASR_SAMPLE),
+                weights=(Weights("deepdml/faster-whisper-large-v3-turbo-ct2", 1.6),), sample=ASR_SAMPLE),
     EngineEntry("whisper-large-v3", "worker", "Whisper large-v3", env="whisper",
                 licenses=(License("MIT", "https://huggingface.co/openai/whisper-large-v3"),),
-                weights=(Weights("Systran/faster-whisper-large-v3"),), sample=ASR_SAMPLE),
+                weights=(Weights("Systran/faster-whisper-large-v3", 3.1),), sample=ASR_SAMPLE),
     EngineEntry("whisper-small", "worker", "Whisper small", env="whisper",
                 licenses=(License("MIT", "https://huggingface.co/openai/whisper-small"),),
-                weights=(Weights("Systran/faster-whisper-small"),), sample=ASR_SAMPLE),
+                weights=(Weights("Systran/faster-whisper-small", 0.5),), sample=ASR_SAMPLE),
     EngineEntry("parakeet", "worker", "Parakeet TDT 0.6B v3", env="onnxasr",
                 licenses=(License("CC-BY-4.0", "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3"),),
-                weights=(Weights("istupakov/parakeet-tdt-0.6b-v3-onnx", allow_patterns=(
+                weights=(Weights("istupakov/parakeet-tdt-0.6b-v3-onnx", 0.7, allow_patterns=(
                     *ONNX_ASR_FILES, "encoder-model.int8.onnx", "decoder_joint-model.int8.onnx")),),
                 notice="Model by NVIDIA, converted to ONNX by istupakov.", sample=ASR_SAMPLE),
     EngineEntry("cohere-nano", "worker", "Cohere Transcribe 2 Nano", env="onnxasr",
                 licenses=(License("Apache-2.0", "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano"),),
-                weights=(Weights("istupakov/cohere-transcribe-2.0-nano-onnx", allow_patterns=(
+                weights=(Weights("istupakov/cohere-transcribe-2.0-nano-onnx", 0.5, allow_patterns=(
                     *ONNX_ASR_FILES, "encoder-model.int8.onnx", "decoder-model.int8.onnx", "alignment.json")),),
                 sample=ASR_SAMPLE),
     EngineEntry("sensevoice", "worker", "SenseVoice Small", env="onnxasr",
@@ -191,7 +200,7 @@ CATALOG: dict[str, EngineEntry] = {e.name: e for e in [
                                   "https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE", consent=True,
                                   summary="Free to use, change and share when you name the source and the authors and "
                                           "keep the model name."),),
-                weights=(Weights("istupakov/sensevoice-small-onnx", allow_patterns=(*ONNX_ASR_FILES, "model.int8.onnx")),),
+                weights=(Weights("istupakov/sensevoice-small-onnx", 0.25, allow_patterns=(*ONNX_ASR_FILES, "model.int8.onnx")),),
                 notice="Model by FunAudioLLM (Alibaba Group), converted to ONNX by istupakov.", sample=ASR_SAMPLE),
 ]}
 
@@ -445,6 +454,15 @@ class EngineManager:
             state = "partial"
         return {"state": state, "bytes": sum(i["bytes"] for i in items if not i["shared"]), "repos": items, "note": entry.weights_note}
 
+    @staticmethod
+    def install_size(e: EngineEntry) -> dict | None:
+        """Disk space that Install would still take, in GB, without what is already there."""
+        if e.kind != "worker":
+            return None
+        missing = [w.gb for w in e.weights if not weights_ready(w)]
+        return {"program_gb": 0 if env_dir(e.env) else ENV_GB.get(e.env),  # type: ignore[arg-type]
+                "model_gb": None if None in missing else round(sum(missing), 2)}
+
     def _in_use_elsewhere(self, w: Weights, e: EngineEntry) -> bool:
         """Being installed counts too, as for the env. Being uninstalled does not, or both would keep them."""
         action = {n: self.active[n].action if n in self.active else None for n in _weights_users(w, e)}
@@ -478,7 +496,7 @@ class EngineManager:
             "voice_clone": getattr(engine, "supports_clone", False),
             "loaded": bool(getattr(engine, "running", getattr(engine, "_loaded", engine is not None))),
             "env": env,
-            "weights": self.weights_status(e),
+            "weights": self.weights_status(e), "install_size": self.install_size(e),
             "licenses": [lic.__dict__ for lic in e.licenses],
             "consent_required": consent_required(name), "consent_given": consent_given(name),
             "notice": e.notice, "gated": e.gated,

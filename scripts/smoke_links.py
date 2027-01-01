@@ -1,14 +1,16 @@
-"""Smoke test for transcribing from a link (the yt-dlp add-on).
+"""Smoke test for links: to text, and to a video file (the yt-dlp add-on).
 
 usage: python scripts/smoke_links.py [base_url] [engine]
 Installs, updates and removes the add-on, and downloads from YouTube, so it needs the internet. Needs the ASR
-engine (default: qwen3-asr) and httpx.
+engine (default: qwen3-asr), httpx and ffprobe.
 """
 from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
+import tempfile
 import time
 
 import httpx
@@ -41,15 +43,23 @@ def rejected(url: str, *parts: str) -> None:
     assert r.status_code == 400 and all(p in r.text for p in parts), (url, r.status_code, r.text[:400])
 
 
-def mcp(**arguments) -> dict:
+def video(url: str) -> httpx.Response:
+    return c.post("/v1/video/downloads", data={"url": url})
+
+
+def rpc(method: str, **params) -> dict:
     return c.post("/mcp", headers={"Accept": "application/json, text/event-stream"}, json={
-        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "transcribe", "arguments": arguments}}).json()["result"]
+        "jsonrpc": "2.0", "id": 1, "method": method, "params": params}).json()["result"]
+
+
+def has_video_tool() -> bool:
+    return "download_video" in [t["name"] for t in rpc("tools/list")["tools"]]
 
 
 if c.get(ADDON).json()["installed"]:
     job("DELETE")
 rejected(ZOO, "yt-dlp", "/ui")
+assert video(ZOO).status_code == 400 and not has_video_tool()
 print("ok without the add-on, the error says how to install it")
 state = job("POST")
 assert state["installed"] and state["version"], state
@@ -61,9 +71,27 @@ assert r.status_code == 200 and "elephants" in r.json()["text"].lower() and 15 <
 print("ok video link:", r.json())
 r = link(ZOO, response_format="text")
 assert r.status_code == 200 and "elephants" in r.text.lower(), r.text
-out = mcp(url=ZOO)
+out = rpc("tools/call", name="transcribe", arguments={"url": ZOO})
 assert "elephants" in json.loads(out["content"][0]["text"])["text"].lower(), out
 print("ok text format, and MCP")
+
+r = video(ZOO)
+assert r.status_code == 200, r.text
+v = r.json()
+data = c.get("/files/" + v["url"].rsplit("/", 1)[-1])
+assert len(data.content) == v["bytes"] and data.headers["content-type"] == "video/mp4" and "zoo" in v["title"].lower(), v
+with tempfile.NamedTemporaryFile(suffix=".mp4") as f:
+    f.write(data.content)
+    f.flush()
+    p = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-of", "json", f.name],
+                                  capture_output=True, check=True).stdout)["streams"]
+assert sorted(s["codec_type"] for s in p) == ["audio", "video"] and all(15 < float(s["duration"]) < 25 for s in p), p
+assert has_video_tool()
+out = rpc("tools/call", name="download_video", arguments={"url": ZOO})
+assert json.loads(out["content"][0]["text"])["url"].endswith(".mp4"), out
+r = video("http://127.0.0.1:8000/files/x.mp4")
+assert r.status_code == 400 and "private address" in r.text, r.text
+print("ok video file, and MCP:", v, [s["codec_name"] for s in p])
 
 private = "private address"
 for url in ("http://localhost:8000/health", "http://127.0.0.1:8000/files/x.mp3", "http://10.0.0.1/a.mp3", "http://[::1]:8000/",

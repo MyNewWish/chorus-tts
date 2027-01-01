@@ -101,13 +101,13 @@ The server starts again by itself after a reboot. Weights, saved voices and inst
 
 Open **http://localhost:8555/ui**. The tabs are:
 
-* **Engines:** every engine with its status, model size and license. The buttons at the top filter by type, such as voice, speech to text or sound effects. **Transcribe from links** below them is an optional add-on (see [Speech to text](#speech-to-text)).
+* **Engines:** every engine with its status, model size and license. The buttons at the top filter by type, such as voice, speech to text or sound effects. **yt-dlp** below them is an optional add-on that turns links into text and downloads videos (see [Speech to text](#speech-to-text)).
   * **Install** sets up an engine and downloads its model, with a live log. If its license needs acceptance, you're asked first (see [Licenses](#licenses)). Only the two Stable Audio models need a free Hugging Face account; the page walks you through it (see [Sound effects](#sound-effects)). If a download is interrupted, the button becomes **Repair**. **Cancel** stops a running install or test.
   * **Test** loads the engine, generates a sample and lets you play it back.
   * **Enabled / Disabled** shows or hides an engine in the API and MCP right away. Its files stay on disk.
   * **Uninstall** deletes an engine and its model to free disk space. Your cloned voices are kept.
 * **Playground:** pick any installed engine. Voices: type text, choose a voice, style instructions and speed, or upload a reference clip to clone a voice. Sound effects: describe the sound. Speech to text: upload a file or record with your microphone, and get text or subtitles. Browsers allow the microphone only on `localhost` or `https` pages.
-* **Jobs:** past installs and tests with their logs. **Clear logs and generated audio** deletes those logs and all generated audio files; engines, models and cloned voices are kept. Generated files are also deleted by themselves after a day.
+* **Jobs:** past installs and tests with their logs. **Clear logs and generated audio** deletes those logs, all generated audio files and downloaded videos; engines, models and cloned voices are kept. Generated files are also deleted by themselves after a day.
 * **Connect:** ready-to-paste setup for Claude Code, Claude Desktop, Cursor, VS Code and curl, with a **Test connection** button.
 
 ## Engines
@@ -278,11 +278,19 @@ curl localhost:8555/v1/audio/transcriptions -F file=@talk.mp4 -F response_format
 
 **Long recordings** are cut at pauses, transcribed in pieces (up to 3 minutes, or 30 seconds with some engines) and returned as one text. Other engines get their turn in between. The answer comes when everything is done, so give your client a long timeout (the OpenAI client stops after 10 minutes by default). Closing the connection stops the work; a cancel message sent over MCP does not. The limits are 4 hours and 2 GB; change them with `ASR_MAX_MINUTES` and `ASR_MAX_UPLOAD_MB`.
 
-**From a link:** click **Install** under **Transcribe from links** on the Engines tab of `/ui` (about 45 MB). It adds [yt-dlp](https://github.com/yt-dlp/yt-dlp), which knows YouTube and many other sites. Then send `url` instead of `file`:
+**From a link:** click **Install** under **yt-dlp** on the Engines tab of `/ui` (about 45 MB). [yt-dlp](https://github.com/yt-dlp/yt-dlp) knows YouTube and many other sites. Then paste a link on the same card, or try the test link, and choose **Get text** or **Download video**. Over the API, send `url` instead of `file`:
 
 ```bash
 curl localhost:8555/v1/audio/transcriptions -F url="https://www.youtube.com/watch?v=jNQXAC9IVRw"
 ```
+
+To download the video instead (up to 1080p, as mp4 where possible):
+
+```bash
+curl localhost:8555/v1/video/downloads -F url="https://www.youtube.com/watch?v=jNQXAC9IVRw"
+```
+
+The answer has the `url` of the file, its `title`, `duration` and `bytes`. The file is deleted after a day (`OUTPUT_TTL_SECONDS`).
 
 One video or episode at a time: no playlists, livestreams, or videos that need a login. The length and size limits above apply. Links to local or private network addresses are refused. Sites change often; if one stops working, click **Update**. Only download what you are allowed to.
 
@@ -314,7 +322,7 @@ Generic client config:
 If you set an `API_KEY`, add `"headers": { "Authorization": "Bearer <API_KEY>" }`.
 
 * The endpoint is `http://<host>:8555/mcp` (Streamable HTTP only; there is no stdio transport).
-* The tools are `text_to_speech`, `clone_voice_speech`, `design_voice_speech`, `batch_text_to_speech`, `generate_sound_effect`, `batch_generate_sound_effects`, `transcribe`, `list_models`, `list_voices`, `register_voice` and `delete_voice`. The two sound tools appear once a sound model is installed, and `transcribe` once a speech-to-text model is. `transcribe` takes a link to the file itself, or the file as base64 up to about 40 MB; with the yt-dlp add-on, `url` takes the link of a video or podcast episode. `response_format` `srt` or `vtt` returns subtitles.
+* The tools are `text_to_speech`, `clone_voice_speech`, `design_voice_speech`, `batch_text_to_speech`, `generate_sound_effect`, `batch_generate_sound_effects`, `transcribe`, `download_video`, `list_models`, `list_voices`, `register_voice` and `delete_voice`. The two sound tools appear once a sound model is installed, and `transcribe` once a speech-to-text model is. `transcribe` takes a link to the file itself, or the file as base64 up to about 40 MB; with the yt-dlp add-on, `url` takes the link of a video or podcast episode. `response_format` `srt` or `vtt` returns subtitles.
 * Results include a download link to the audio and, unless `include_audio=false`, the audio itself. If clients reach the server by another address than `localhost:8555`, set `PUBLIC_BASE_URL` to that address so the links work.
 
 ## Configuration

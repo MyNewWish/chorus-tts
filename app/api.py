@@ -122,6 +122,16 @@ async def create_transcription(
     return res
 
 
+@router.post("/v1/video/downloads")
+async def download_video(request: Request, url: str = Form(..., description="Link of one video, e.g. on YouTube")):
+    """Download the video behind a link (up to 1080p). Returns a link to the file, which is kept for a day. Needs the
+    yt-dlp add-on."""
+    try:
+        return await until_disconnect(request, service.download_video(url))
+    except Exception as e:  # noqa: BLE001
+        raise http_error(e) from e
+
+
 async def _batch(req: BatchRequest | SoundBatchRequest, run, kind: str):
     if not req.items:
         raise HTTPException(400, "items is empty")

@@ -105,7 +105,12 @@
     <button data-tab="connect">Connect (MCP &amp; API)</button>
   </nav>
 
-  <section id="tab-engines"><div id="welcome"></div><div class="row filter" id="filter" role="group" aria-label="Filter engines by type"></div><div class="grid" id="engines"></div><div id="links" style="margin-top:14px"></div></section>
+  <section id="tab-engines"><div id="welcome"></div><div class="row filter" id="filter" role="group" aria-label="Filter engines by type"></div><div class="grid" id="engines"></div><div id="links" class="card" style="margin-top:14px"><div id="yt-state" style="display:contents"></div>
+    <div id="yt-use" hidden>
+      <div class="row"><input type="text" id="yt-url" class="grow" placeholder="https://… (link of one video or episode)" aria-label="Link of one video or episode"><button id="yt-test">Use test link</button></div>
+      <div class="row" style="margin-top:10px"><button id="yt-text" class="primary">Get text</button><button id="yt-video" class="primary">Download video</button><span id="yt-status" class="muted"></span></div>
+      <div id="yt-out" style="margin-top:10px"></div>
+    </div></div></section>
 
   <section id="tab-playground" hidden>
     <div class="play">
@@ -298,6 +303,14 @@ function installState(e) {
   if (!e.env.installed) return "missing";
   return weights ? "ready" : "broken";
 }
+// What Install would still need, e.g. "about 3.0 GB: 1.4 GB program files, 1.6 GB model".
+function diskNeed(e) {
+  const s = e.install_size;
+  if (!s || s.program_gb === null || s.model_gb === null) return "";
+  const size = (n) => gb(n * 1e9), total = `about ${size(s.program_gb + s.model_gb)}`;
+  if (!s.program_gb) return s.model_gb ? `${total} for the model` : "";
+  return s.model_gb ? `${total}: ${size(s.program_gb)} program files, ${size(s.model_gb)} model` : total;
+}
 const canUninstall = (e) => e.kind === "worker" && (e.env.removable || e.weights.bytes > 0);
 const usable = (e) => e.enabled && installState(e) === "ready" && e.consent_given;
 
@@ -308,12 +321,12 @@ function renderWelcome() {
   const show = sysInfo.admin_enabled && !voices.some(e => installState(e) === "ready" || e.job);
   const option = (name, title, text) => {
     const e = voices.find(x => x.name === name && x.allowed);
-    return e ? `<div class="row" style="margin-top:8px"><button class="primary" data-act="setup" data-e="${name}">Install ${title}</button><span class="muted">${text}</span></div>` : "";
+    return e ? `<div class="row" style="margin-top:8px"><button class="primary" data-act="setup" data-e="${name}">Install ${title}</button><span class="muted">${text}${diskNeed(e) ? ` Needs ${diskNeed(e)}.` : ""}</span></div>` : "";
   };
   const html = show ? `<div class="card" style="margin-bottom:14px"><h3>Install a voice engine to get started</h3>
     <div class="desc">Engines are downloaded once and kept on your data disk. You can add or remove them at any time.</div>
     ${option("kokoro", "Kokoro", "Small and very fast, about 50 ready-made voices.")}
-    ${option("qwen3", "Qwen3-TTS", "Clones voices and follows style instructions. A bigger download, about 10 GB of models.")}</div>` : "";
+    ${option("qwen3", "Qwen3-TTS", "Clones voices and follows style instructions.")}</div>` : "";
   const box = $("#welcome");
   if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
 }
@@ -351,18 +364,47 @@ function renderEngines() {
   renderFilter();
 }
 
-// The yt-dlp add-on: a companion of the speech-to-text engines, not an engine.
+// The yt-dlp add-on, not an engine. Only #yt-state is drawn again, so that a typed link and a result stay.
 function renderLinks() {
   const job = ytdlp.job, off = sysInfo.admin_enabled && !job ? "" : "disabled";
   const button = (act, label, cls = "") => `<button class="${cls}" data-act="${act}" ${off}>${label}</button>`;
-  const html = `<div class="card"><h3>Transcribe from links</h3>
-    <div class="desc">Lets speech to text take the link of a video or podcast episode, such as YouTube. Uses yt-dlp. If a site stops working, update it. Only download what you are allowed to.</div>
+  const html = `<h3>yt-dlp</h3>
+    <div class="desc">Takes the link of a video or podcast episode, such as YouTube, and turns its speech into text, or downloads the video. If a site stops working, update it. Only download what you are allowed to.</div>
     <div class="chips"><span class="chip ${ytdlp.installed ? "ok" : ""}">${ytdlp.installed ? `installed · yt-dlp ${esc(ytdlp.version)}` : "not installed"}</span></div>
     ${job ? `<div class="row"><span class="spinner"></span><span>${esc(job.action)} running…</span><button data-act="log" data-job="${job.id}">View log</button></div>` : ""}
-    <div class="row">${ytdlp.installed ? button("yt-update", "Update") + button("yt-uninstall", "Uninstall", "danger") : button("yt-install", "Install", "primary")}</div></div>`;
-  const box = $("#links");
+    <div class="row">${ytdlp.installed ? button("yt-update", "Update") + button("yt-uninstall", "Uninstall", "danger") : button("yt-install", "Install", "primary")}</div>`;
+  $("#yt-use").hidden = !ytdlp.installed;
+  const box = $("#yt-state");
   if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
 }
+
+$("#yt-test").onclick = () => { $("#yt-url").value = "https://www.youtube.com/watch?v=jNQXAC9IVRw"; };   // 19 seconds, with speech
+
+async function useLink(path, show) {
+  const url = $("#yt-url").value.trim(), buttons = [$("#yt-text"), $("#yt-video")];
+  if (!url) return $("#yt-url").focus();
+  const body = new FormData(), t0 = Date.now();
+  body.append("url", url);
+  buttons.forEach(b => b.disabled = true);
+  $("#yt-out").innerHTML = "";
+  const tick = () => $("#yt-status").textContent = `working… ${Math.round((Date.now() - t0) / 1000)} s`;
+  const timer = setInterval(tick, 1000);
+  tick();
+  try { show(await api(path, { method: "POST", body }).then(r => r.json())); }
+  catch (err) { $("#yt-out").innerHTML = `<div class="err">${esc(err.message)}</div>`; }
+  clearInterval(timer);
+  $("#yt-status").textContent = "";
+  buttons.forEach(b => b.disabled = false);
+}
+$("#yt-text").onclick = () => useLink("/v1/audio/transcriptions", (r) => {
+  $("#yt-out").innerHTML = `<div style="white-space:pre-wrap">${esc(r.text || "(no speech found)")}</div><div class="row" style="margin-top:8px"><button>Copy</button></div>`;
+  $("#yt-out button").onclick = () => copyText(r.text);
+});
+$("#yt-video").onclick = () => useLink("/v1/video/downloads", (r) => {
+  const file = new URL(r.url, location.href).pathname;
+  $("#yt-out").innerHTML = `<video controls src="${esc(file)}" style="max-width:100%; max-height:360px"></video>
+    <div><a href="${esc(file)}" download="${esc((r.title || "video") + file.slice(file.lastIndexOf(".")))}">Download</a> <span class="muted">${esc(r.title || "")} · ${gb(r.bytes)}, kept on the server for a day</span></div>`;
+});
 
 function renderCards() {
   const grid = $("#engines");
@@ -394,7 +436,8 @@ function cardHtml(e) {
     <div class="desc">${esc(e.description || "")}</div>
     <div class="chips">${status}${e.on_gpu ? `<span class="chip info">on the GPU</span>` : e.loaded && e.kind === "worker" ? `<span class="chip info" title="Loaded in system memory, not using the GPU">in memory</span>` : ""}${e.type === "sound" ? `<span class="chip info">sound effects</span>` : ""}${e.voice_clone ? `<span class="chip info">voice clone</span>` : ""}</div>
     <dl class="kv"><dt>Languages</dt><dd>${esc((e.languages || []).join(", ") || "per voice")}</dd>
-      <dt>License</dt><dd class="chips">${lic}</dd></dl>
+      <dt>License</dt><dd class="chips">${lic}</dd>
+      ${state !== "ready" && diskNeed(e) ? `<dt>Disk space</dt><dd>${diskNeed(e)}</dd>` : ""}</dl>
     ${e.notice ? `<div class="notice">${esc(e.notice)}</div>` : ""}
     ${e.env && e.env.shared_with.length ? `<div class="muted">Shares its program files with ${esc(e.env.shared_with.join(", "))}.</div>` : ""}
     ${busy ? `<div class="row"><span class="spinner"></span><span>${esc(e.job.action)} running…</span><button data-act="log" data-job="${e.job.id}">View log</button>${e.job.action === "uninstall" ? "" : `<button data-act="cancel" data-job="${e.job.id}">Cancel</button>`}</div>` : ""}
@@ -423,7 +466,7 @@ $("#tab-engines").addEventListener("click", async (ev) => {
   const e = engines.find(x => x.name === name);
   if (act === "log") return openLog(b.dataset.job);
   if (act.startsWith("yt-")) {
-    if (act === "yt-uninstall" && !confirm("Uninstall yt-dlp? Links can then no longer be transcribed; files still can.")) return;
+    if (act === "yt-uninstall" && !confirm("Uninstall yt-dlp? Links can then no longer be turned into text or downloaded; files can still be transcribed.")) return;
     b.disabled = true;
     try {
       const job = await api("/admin/yt-dlp", { method: act === "yt-uninstall" ? "DELETE" : "POST" }).then(r => r.json());
@@ -532,7 +575,7 @@ async function loadJobs() {
 }
 
 $("#clear").onclick = async () => {
-  if (!confirm("Delete all generated audio files and the logs of finished jobs? Download links given out earlier stop working, and this cannot be undone.\n\nEngines, models and cloned voices are kept.")) return;
+  if (!confirm("Delete all generated audio, downloaded videos and the logs of finished jobs? Download links given out earlier stop working, and this cannot be undone.\n\nEngines, models and cloned voices are kept.")) return;
   $("#clear").disabled = true;
   try {
     const r = await api("/admin/clear", { method: "POST" }).then(r => r.json());

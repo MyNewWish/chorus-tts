@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from . import links, subtitles
-from .audio import decode_audio, encode_audio, load_audio_source, media_type, to_asr_wav
+from .audio import decode_audio, encode_audio, join_video, load_audio_source, media_type, to_asr_wav
 from .config import settings
 from .engines.base import Engine, SynthRequest, SynthResult, VoiceInfo
 from .schemas import SoundRequest, SpeechRequest
@@ -338,7 +338,7 @@ class TTSService:
 
             try:
                 if url:
-                    src = await links.download(url, Path(tmp))
+                    (src, *_), _ = await links.download(url, Path(tmp))
                 else:
                     await asyncio.to_thread(save)
                 seconds = await to_asr_wav(src, wav, engine.spec.max_seconds)  # type: ignore[attr-defined]
@@ -352,6 +352,19 @@ class TTSService:
             res.segments = subtitles.segments(words)
             res.words = [{"word": w.text.strip(), "start": round(w.start, 3), "end": round(w.end, 3)} for w in words]
         return res
+
+    async def download_video(self, url: str) -> dict:
+        """Save the video behind a link for yt-dlp among the generated files, which are deleted after a while."""
+        with tempfile.TemporaryDirectory(prefix="video-") as tmp:
+            try:
+                files, info = await links.download(url, Path(tmp), video=True)
+                out = await join_video(files, Path(tmp))
+            except ValueError as e:
+                raise UserError(str(e)) from e
+            fid = f"{uuid.uuid4().hex}{out.suffix}"
+            size = out.stat().st_size
+            await asyncio.to_thread(shutil.move, out, settings.outputs_dir / fid)
+        return {"url": self.file_url(fid), "title": info.get("title"), "duration": info.get("duration"), "bytes": size}
 
     # ------------------------------------------------------------- batches
     async def _batch(self, reqs: list, build) -> list[SpeechOutput | Exception]:
