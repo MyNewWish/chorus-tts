@@ -101,7 +101,7 @@ The server starts again by itself after a reboot. Weights, saved voices and inst
 
 Open **http://localhost:8555/ui**. The tabs are:
 
-* **Engines:** every engine with its status, model size and license. The buttons at the top filter by type, such as voice, speech to text or sound effects.
+* **Engines:** every engine with its status, model size and license. The buttons at the top filter by type, such as voice, speech to text or sound effects. **Transcribe from links** below them is an optional add-on (see [Speech to text](#speech-to-text)).
   * **Install** sets up an engine and downloads its model, with a live log. If its license needs acceptance, you're asked first (see [Licenses](#licenses)). Only the two Stable Audio models need a free Hugging Face account; the page walks you through it (see [Sound effects](#sound-effects)). If a download is interrupted, the button becomes **Repair**. **Cancel** stops a running install or test.
   * **Test** loads the engine, generates a sample and lets you play it back.
   * **Enabled / Disabled** shows or hides an engine in the API and MCP right away. Its files stay on disk.
@@ -244,9 +244,17 @@ client = OpenAI(base_url="http://localhost:8555/v1", api_key="none")
 print(client.audio.transcriptions.create(model="whisper-1", file=open("meeting.mp3", "rb")).text)
 ```
 
-Fields: `file`, `model` (default `qwen3-asr`; `whisper-1` and OpenAI's other transcription model names use the default), `language` (detected when left out) and `response_format` (`json` or `text`). Timestamps and subtitles are not supported yet.
+Fields: `file` or `url`, `model` (default `qwen3-asr`; `whisper-1` and OpenAI's other transcription model names use the default), `language` (detected when left out) and `response_format` (`json` or `text`). Timestamps and subtitles are not supported yet.
 
 **Long recordings** are cut at pauses, transcribed in pieces of up to 3 minutes and returned as one text. An hour takes about 6 minutes on an RTX 4080 SUPER, and other engines get their turn in between. The answer comes when everything is done, so give your client a long timeout (the OpenAI client stops after 10 minutes by default). Closing the connection stops the work; a cancel message sent over MCP does not. The limits are 4 hours and 2 GB; change them with `ASR_MAX_MINUTES` and `ASR_MAX_UPLOAD_MB`.
+
+**From a link:** click **Install** under **Transcribe from links** on the Engines tab of `/ui` (about 45 MB). It adds [yt-dlp](https://github.com/yt-dlp/yt-dlp), which knows YouTube and many other sites. Then send `url` instead of `file`:
+
+```bash
+curl localhost:8555/v1/audio/transcriptions -F url="https://www.youtube.com/watch?v=jNQXAC9IVRw"
+```
+
+One video or episode at a time: no playlists, livestreams, or videos that need a login. The length and size limits above apply. Links to local or private network addresses are refused. Sites change often; if one stops working, click **Update**. Only download what you are allowed to.
 
 ### List models, languages and voices
 
@@ -276,7 +284,7 @@ Generic client config:
 If you set an `API_KEY`, add `"headers": { "Authorization": "Bearer <API_KEY>" }`.
 
 * The endpoint is `http://<host>:8555/mcp` (Streamable HTTP only; there is no stdio transport).
-* The tools are `text_to_speech`, `clone_voice_speech`, `design_voice_speech`, `batch_text_to_speech`, `generate_sound_effect`, `batch_generate_sound_effects`, `transcribe`, `list_models`, `list_voices`, `register_voice` and `delete_voice`. The two sound tools appear once a sound model is installed, and `transcribe` once a speech-to-text model is. `transcribe` takes a link to the file itself, or the file as base64 up to about 40 MB.
+* The tools are `text_to_speech`, `clone_voice_speech`, `design_voice_speech`, `batch_text_to_speech`, `generate_sound_effect`, `batch_generate_sound_effects`, `transcribe`, `list_models`, `list_voices`, `register_voice` and `delete_voice`. The two sound tools appear once a sound model is installed, and `transcribe` once a speech-to-text model is. `transcribe` takes a link to the file itself, or the file as base64 up to about 40 MB; with the yt-dlp add-on, `url` takes the link of a video or podcast episode.
 * Results include a download link to the audio and, unless `include_audio=false`, the audio itself. If clients reach the server by another address than `localhost:8555`, set `PUBLIC_BASE_URL` to that address so the links work.
 
 ## Configuration
@@ -350,6 +358,7 @@ chorus-tts itself is released under the [MIT License](LICENSE). That covers this
 | IndexTTS-2 | bilibili Model Use License (separate license above 100M monthly active users), and it loads the Amphion **MaskGCT** codec, which is **CC-BY-NC-4.0** | required |
 | Piper | **GPL-3.0** engine; each voice has its own dataset license | required |
 | Stable Audio 3 Small-SFX, Stable Audio Open 1.0 | **Stability AI Community License**: free, also commercially below USD 1M annual revenue; an Enterprise license above that. Small-SFX also uses Google's T5Gemma, under the **Gemma Terms of Use** | required |
+| yt-dlp (optional, for links) and QuickJS-NG | Downloaded from their own releases: the yt-dlp program is GPL-3.0-or-later as a whole, QuickJS-NG is MIT | – |
 
 Check these before any commercial use. Only clone voices of people who have agreed to it.
 

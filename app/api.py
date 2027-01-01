@@ -91,7 +91,8 @@ async def create_sound_effect_batch(req: SoundBatchRequest):
 @router.post(TRANSCRIPTIONS)
 async def create_transcription(
     request: Request,
-    file: UploadFile = File(..., description="Audio or video file"),
+    file: UploadFile | None = File(None, description="Audio or video file"),
+    url: str | None = Form(None, description="Instead of file: link to a video or podcast episode (needs the yt-dlp add-on)"),
     model: str | None = Form(None, description="whisper-1 (-> the default ASR engine), or an ASR model from /v1/models"),
     language: str | None = Form(None, description="e.g. en, zh, Japanese. Detected when omitted"),
     response_format: str = Form("json", description="json or text"),
@@ -100,7 +101,7 @@ async def create_transcription(
     try:
         if response_format not in ("json", "text"):
             raise UserError(f"unsupported response_format '{response_format}'. Use json or text")
-        out = await until_disconnect(request, service.transcribe(file.file, model, language))
+        out = await until_disconnect(request, service.transcribe(file.file if file else None, model, language, url))
     except Exception as e:  # noqa: BLE001
         raise http_error(e) from e
     if response_format == "text":

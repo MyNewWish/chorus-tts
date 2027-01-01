@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
+from . import links
 from .audio import decode_audio, encode_audio, load_audio_source, media_type, to_asr_wav
 from .config import settings
 from .engines.base import Engine, SynthRequest, SynthResult, VoiceInfo
@@ -294,13 +295,16 @@ class TTSService:
         self._check_kind(MODEL_ALIASES[key], "asr", model)  # type: ignore[arg-type]
         return MODEL_ALIASES[key]
 
-    async def transcribe(self, audio: BinaryIO, model: str | None = None,
-                         language: str | None = None) -> TranscriptOutput:
-        """audio: an open audio or video file, in any format ffmpeg reads."""
+    async def transcribe(self, audio: BinaryIO | None, model: str | None = None, language: str | None = None,
+                         url: str | None = None) -> TranscriptOutput:
+        """audio: an open audio or video file, in any format ffmpeg reads. Or url: a link for yt-dlp."""
+        if (audio is None) == (not url):
+            raise UserError("send either audio or a url")
         name = self.route_asr(model)
         engine = self._engine(name)
-        check_asr_size(audio.seek(0, 2))
-        audio.seek(0)
+        if audio is not None:
+            check_asr_size(audio.seek(0, 2))
+            audio.seek(0)
         with tempfile.TemporaryDirectory(prefix="asr-") as tmp:
             src, wav = Path(tmp) / "upload", Path(tmp) / "audio.wav"
 
@@ -309,7 +313,10 @@ class TTSService:
                     shutil.copyfileobj(audio, f)
 
             try:
-                await asyncio.to_thread(save)
+                if url:
+                    src = await links.download(url, Path(tmp))
+                else:
+                    await asyncio.to_thread(save)
                 seconds = await to_asr_wav(src, wav, engine.spec.max_seconds)  # type: ignore[attr-defined]
                 src.unlink()        # can be gigabytes
                 out = await engine.transcribe(wav, language)  # type: ignore[attr-defined]
