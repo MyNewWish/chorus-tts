@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from . import links, subtitles
-from .audio import decode_audio, encode_audio, join_video, load_audio_source, media_type, to_asr_wav
+from .audio import decode_audio, encode_audio, join_video, load_audio_source, media_type, own_file, to_asr_wav
 from .config import settings
 from .engines.base import Engine, SynthRequest, SynthResult, VoiceInfo
 from .schemas import SoundRequest, SpeechRequest
@@ -320,7 +320,8 @@ class TTSService:
 
     async def transcribe(self, audio: BinaryIO | None, model: str | None = None, language: str | None = None,
                          url: str | None = None, timestamps: bool = False) -> TranscriptOutput:
-        """audio: an open audio or video file, in any format ffmpeg reads. Or url: a link for yt-dlp.
+        """audio: an open audio or video file, in any format ffmpeg reads. Or url: a link for yt-dlp, or the
+        link of a file that this server made.
         timestamps: also return subtitle segments and words with their times."""
         if (audio is None) == (not url):
             raise UserError("send either audio or a url")
@@ -337,12 +338,17 @@ class TTSService:
                     shutil.copyfileobj(audio, f)
 
             try:
-                if url:
+                own = own_file(url) if url else None
+                if own:
+                    src = own
+                elif url:
+                    self._check_links()
                     (src, *_), _ = await links.download(url, Path(tmp))
                 else:
                     await asyncio.to_thread(save)
                 seconds = await to_asr_wav(src, wav, engine.spec.max_seconds)  # type: ignore[attr-defined]
-                src.unlink()        # can be gigabytes
+                if not own:
+                    src.unlink()    # can be gigabytes
                 out = await engine.transcribe(wav, language, timestamps)  # type: ignore[attr-defined]
             except ValueError as e:
                 raise UserError(str(e)) from e
@@ -353,8 +359,23 @@ class TTSService:
             res.words = [{"word": w.text.strip(), "start": round(w.start, 3), "end": round(w.end, 3)} for w in words]
         return res
 
+    def links_unavailable(self) -> str | None:
+        """Why links cannot be used, or None."""
+        from .manager import manager
+
+        if not links.status()["installed"]:
+            return "links need the yt-dlp add-on. Install it from /ui or POST /admin/yt-dlp"
+        if "yt-dlp" in manager.disabled:
+            return "links are disabled. Enable yt-dlp in /ui or POST /admin/yt-dlp/enabled"
+        return None
+
+    def _check_links(self) -> None:
+        if reason := self.links_unavailable():
+            raise UserError(reason)
+
     async def download_video(self, url: str) -> dict:
         """Save the video behind a link for yt-dlp among the generated files, which are deleted after a while."""
+        self._check_links()
         with tempfile.TemporaryDirectory(prefix="video-") as tmp:
             try:
                 files, info = await links.download(url, Path(tmp), video=True)

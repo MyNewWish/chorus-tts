@@ -14,7 +14,6 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import AudioContent, TextContent
 from starlette.requests import ClientDisconnect
 
-from . import links
 from .audio import fetch_audio_source, load_audio_source
 from .config import settings
 from .disconnect import until_disconnect
@@ -45,8 +44,8 @@ OPTION_HINTS = {
 class ChorusMCP(MCPServer):
     """Fills the engine names into tool descriptions on every tools/list, so clients are only told
     about engines that are enabled and installed. Placeholders: <MODELS>, <CLONE_MODELS>, <ENGINES>,
-    <OPTIONS>, <SOUND_MODELS>, <ASR_MODELS>. Sound and speech-to-text tools are listed only when such a
-    model is available, and download_video only with the yt-dlp add-on."""
+    <OPTIONS>, <SOUND_MODELS>, <ASR_MODELS>, <SERVER>. Sound and speech-to-text tools are listed only when such a
+    model is available, and download_video only while links can be used."""
 
     KIND_TOOLS = {"generate_sound_effect": "sound", "batch_generate_sound_effects": "sound", "transcribe": "asr"}
 
@@ -62,13 +61,14 @@ class ChorusMCP(MCPServer):
             "<ENGINES>": ", ".join(names),
             "<SOUND_MODELS>": ", ".join(limited["sound"]),
             "<ASR_MODELS>": ", ".join(limited["asr"]),
+            "<SERVER>": settings.public_base_url or "http://ADDRESS-OF-THIS-SERVER",
             "<OPTIONS>": "; ".join(OPTION_HINTS[n] for n in names if n in OPTION_HINTS) or "none for these engines",
         }
         tools = []
         for tool in await super().list_tools():
             if tool.name in self.KIND_TOOLS and not limited[self.KIND_TOOLS[tool.name]]:
                 continue
-            if tool.name == "download_video" and not links.status()["installed"]:
+            if tool.name == "download_video" and service.links_unavailable():
                 continue
             text = tool.description or ""
             for key, value in fill.items():
@@ -301,11 +301,15 @@ async def batch_generate_sound_effects(items: list[dict], format: str = "mp3",
 async def transcribe(ctx: Context, audio: str | None = None, url: str | None = None, language: str | None = None,
                      model: str | None = None, response_format: str = "json") -> str:
     """Turn the speech in an audio or video file, or behind a link, into text or subtitles. Returns the text, its
-    language and the length of the recording.
+    language and the length of the recording. Long recordings take minutes.
+
+    For a file on the user's computer, do not write it out as base64 if you can run commands. Send it with
+    `curl <SERVER>/v1/audio/transcriptions -F file=@PATH -F response_format=text` (or json, srt, vtt), plus
+    `-H "Authorization: Bearer KEY"` if the server has an API key.
 
     Args:
-        audio: An http(s) URL of the file itself (not of a web page), or the file as base64 or data URI. Use a
-            URL for anything over 40 MB. Long recordings take minutes.
+        audio: The link of a file that this server returned (speech, sound or video), an http(s) URL of another
+            file (not of a web page), or a short file as base64 or data URI.
         url: Instead of audio: link to the page of one video or podcast episode, e.g. on YouTube. Needs the
             yt-dlp add-on on the server.
         language: The spoken language, e.g. en, zh, ja. Leave it out to detect it.

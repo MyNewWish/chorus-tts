@@ -114,8 +114,6 @@ async def download(url: str, folder: Path, video: bool = False) -> tuple[list[Pa
         valid = False
     if not valid:
         raise ValueError("url must be an http or https link")
-    if not status()["installed"]:
-        raise ValueError("links need the yt-dlp add-on. Install it from /ui or POST /admin/yt-dlp")
     minutes, megabytes = settings.asr_max_minutes, settings.asr_max_upload_mb
     _downloads.add(folder)
     try:

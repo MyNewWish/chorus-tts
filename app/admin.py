@@ -202,15 +202,26 @@ async def delete_weights(name: str):
 
 @router.get("/yt-dlp")
 async def ytdlp_status():
-    """The add-on for transcribing from links."""
+    """The add-on for links: to text, and to a video file."""
     job = manager.active.get("yt-dlp")
-    return {**links.status(), "job": job.as_dict(tail=0) if job else None}
+    return {**links.status(), "enabled": "yt-dlp" not in manager.disabled, "job": job.as_dict(tail=0) if job else None}
 
 
 @router.post("/yt-dlp")
 async def ytdlp_install():
     """Install the add-on, or update it to the latest release."""
+    _guard()
+    if not links.status()["installed"]:     # a new install starts enabled
+        manager.set_enabled("yt-dlp", True)
     return _start("yt-dlp", "update" if links.status()["installed"] else "install", links.install)
+
+
+@router.post("/yt-dlp/enabled")
+async def ytdlp_enabled(body: Enabled):
+    """Allow or refuse links in the REST API and MCP. The add-on stays installed."""
+    _guard()
+    manager.set_enabled("yt-dlp", body.enabled)
+    return {"enabled": body.enabled}
 
 
 @router.delete("/yt-dlp")

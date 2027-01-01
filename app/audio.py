@@ -5,6 +5,7 @@ import asyncio
 import base64
 import io
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from typing import BinaryIO
@@ -12,6 +13,8 @@ from typing import BinaryIO
 import httpx
 import numpy as np
 import soundfile as sf
+
+from .config import settings
 
 FORMATS = {
     # name: (media type, ffmpeg args)
@@ -182,10 +185,30 @@ def concat(wavs: list[np.ndarray], sr: int, gap_ms: int = 120) -> np.ndarray:
     return np.concatenate(out)
 
 
+def own_file(link: str) -> Path | None:
+    """The file behind a /files/ link that this server gave out. It is read from disk, because the address that
+    clients use often does not work inside the container."""
+    m = re.fullmatch(r"(https?://[^/]+)?/files/([0-9a-f]{32}\.\w+)", link.strip())
+    if not m:
+        return None
+    path = settings.outputs_dir / m[2]
+    if path.is_file():
+        return path
+    if not m[1] or m[1] == settings.public_base_url:
+        raise ValueError("this file is no longer on the server; generated files are deleted after a while")
+    return None
+
+
 async def fetch_audio_source(src: str, out: BinaryIO, max_bytes: int) -> None:
     """Write base64 (optionally a data: URI) or the content of an http(s) URL to `out`."""
     too_large = ValueError(f"audio too large (at most {max_bytes >> 20} MB)")
     src = src.strip()
+    if own := own_file(src):
+        if own.stat().st_size > max_bytes:
+            raise too_large
+        with own.open("rb") as f:
+            await asyncio.to_thread(shutil.copyfileobj, f, out)
+        return
     if src.startswith(("http://", "https://")):
         try:
             async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client, client.stream("GET", src) as r:
