@@ -58,6 +58,17 @@ class VoiceStore:
         (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), "utf-8")
         return meta
 
+    def clip(self, name: str) -> Path:
+        return self._dir(name) / "ref.wav"
+
+    def set_auto_text(self, name: str, meta: dict, text: str) -> dict:
+        """Store a transcript that an engine made, unless the voice was replaced or deleted meanwhile."""
+        if not self.exists(name) or self.meta(name) != meta:
+            return meta
+        meta = {**meta, "ref_text": text, "ref_text_auto": True}
+        (self._dir(name) / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), "utf-8")
+        return meta
+
     def get(self, name: str) -> tuple[dict, tuple[np.ndarray, int]]:
         d = self._dir(name)
         meta = json.loads((d / "meta.json").read_text("utf-8"))

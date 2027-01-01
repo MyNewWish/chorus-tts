@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,9 +22,9 @@ import httpx
 import numpy as np
 import soundfile as sf
 
-from ..audio import change_speed, chunk_text, concat, join_text, split_at_pauses
+from ..audio import ASR_RATE, NO_SPACES, change_speed, chunk_text, concat, join_text, split_at_pauses
 from ..config import settings
-from .base import Engine, SynthRequest, SynthResult, Transcript, VoiceInfo
+from .base import Engine, SynthRequest, SynthResult, Transcript, VoiceInfo, Word
 
 log = logging.getLogger("chorus-tts.worker")
 
@@ -40,6 +41,8 @@ class WorkerSpec:
     default_voice: str | None = None
     kind: str = "speech"             # speech | sound | asr
     max_seconds: float = 0           # sound and ASR engines: longest clip
+    piece_seconds: float = 180       # ASR: longest part transcribed at once. Bounds the memory and how long others wait
+    two_passes: bool = False         # ASR: word times come from a second pass over the recording
     gpu_gb: float = 0                # model size on the GPU, until a first run has measured it
     batches: bool = False            # synth_batch runs items together: send waiting requests in one call
     description: str = ""
@@ -49,6 +52,18 @@ class WorkerSpec:
     dynamic_languages: bool = False     # derive from the voice catalog (piper)
 
 
+def _asr(name: str, env: str, *, gpu: bool = True, **more) -> WorkerSpec:
+    return WorkerSpec(name, env, f"{env}_worker.py", gpu=gpu, clone=False, kind="asr",
+                      max_seconds=settings.asr_max_minutes * 60, **more)
+
+
+QWEN_ASR_LANGUAGES = ("zh", "en", "yue", "ar", "de", "fr", "es", "pt", "id", "it", "ko", "ru", "th", "vi", "ja", "tr", "hi",
+                      "ms", "nl", "sv", "da", "fi", "pl", "cs", "fil", "fa", "el", "ro", "hu", "mk")
+WHISPER_LANGUAGES = tuple(
+    "en zh yue ja ko de es fr it pt ru ar hi nl pl tr sv da fi no cs el he hu id ms ro th uk vi af am as az ba be bg bn bo br "
+    "bs ca cy et eu fa fo gl gu ha haw hr ht hy is jw ka kk km kn la lb ln lo lt lv mg mi mk ml mn mr mt my ne nn oc pa ps "
+    "sa sd si sk sl sn so sq sr su sw ta te tg tk tl tt ur uz yi yo".split())
+# The order also decides which speech-to-text engine is used while the default one is not available.
 SPECS: dict[str, WorkerSpec] = {
     "qwen3": WorkerSpec(
         "qwen3", "core", "qwen3_worker.py", gpu=True, clone=True, chunk_chars=settings.max_chunk_chars,
@@ -98,13 +113,35 @@ SPECS: dict[str, WorkerSpec] = {
         gpu_gb=2.9, max_seconds=47, description="Stable Audio Open 1.0: sound effects and short music loops from a text "
                                     "prompt, 44.1 kHz stereo",
         languages=("en",), license="Stability AI Community License"),
-    "qwen3-asr": WorkerSpec(
-        "qwen3-asr", "qwen3asr", "qwen3asr_worker.py", gpu=True, clone=False, kind="asr", gpu_gb=4.1,
-        max_seconds=settings.asr_max_minutes * 60,
-        description="Qwen3-ASR 1.7B: speech to text in 30 languages, detects the language",
-        languages=("zh", "en", "yue", "ar", "de", "fr", "es", "pt", "id", "it", "ko", "ru", "th", "vi", "ja", "tr", "hi",
-                   "ms", "nl", "sv", "da", "fi", "pl", "cs", "fil", "fa", "el", "ro", "hu", "mk"),
-        license="Apache-2.0"),
+    "qwen3-asr": _asr(
+        "qwen3-asr", "qwen3asr", gpu_gb=4.1, two_passes=True, languages=QWEN_ASR_LANGUAGES, license="Apache-2.0",
+        description="Qwen3-ASR 1.7B: accurate speech to text in 30 languages"),
+    "qwen3-asr-0.6b": _asr(
+        "qwen3-asr-0.6b", "qwen3asr", gpu_gb=1.6, two_passes=True, languages=QWEN_ASR_LANGUAGES, license="Apache-2.0",
+        description="Qwen3-ASR 0.6B: needs half the GPU memory of the 1.7B model, and is less accurate"),
+    "whisper-turbo": _asr(
+        "whisper-turbo", "whisper", gpu_gb=1.7, languages=WHISPER_LANGUAGES, license="MIT",
+        description="Whisper large-v3-turbo: speech to text in 100 languages, very fast and accurate"),
+    "whisper-large-v3": _asr(
+        "whisper-large-v3", "whisper", gpu_gb=3.2, languages=WHISPER_LANGUAGES, license="MIT",
+        description="Whisper large-v3: speech to text in 100 languages, the largest Whisper model"),
+    "parakeet": _asr(
+        "parakeet", "onnxasr", gpu=False, license="CC-BY-4.0",
+        piece_seconds=30,       # with 60 it can skip speech after a long silence
+        languages=("en", "bg", "cs", "da", "de", "el", "es", "et", "fi", "fr", "hr", "hu", "it", "lt", "lv", "mt",
+                   "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk"),
+        description="Parakeet TDT 0.6B v3: fast speech to text on the CPU, in 25 European languages"),
+    "cohere-nano": _asr(
+        "cohere-nano", "onnxasr", gpu=False, piece_seconds=30, license="Apache-2.0",
+        languages=("en", "ar", "de", "el", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"),
+        description="Cohere Transcribe 2 Nano: speech to text on the CPU, in 14 languages"),
+    "sensevoice": _asr(
+        "sensevoice", "onnxasr", gpu=False, piece_seconds=25, license="FunASR Model License",
+        languages=("zh", "yue", "en", "ja", "ko"),
+        description="SenseVoice Small: speech to text on the CPU, for Chinese, Cantonese, English, Japanese and Korean"),
+    "whisper-small": _asr(
+        "whisper-small", "whisper", gpu=False, license="MIT", languages=tuple(x for x in WHISPER_LANGUAGES if x != "yue"),
+        description="Whisper small: speech to text on the CPU, in 99 languages"),
 }
 
 
@@ -138,6 +175,10 @@ def worker_env(spec: WorkerSpec) -> dict:
     if spec.name == "qwen3":
         env["QWEN_MODELS"] = json.dumps(settings.qwen_model_ids())
     cwd = str(settings.workers_dir)
+    if spec.kind == "asr":
+        env["ASR_CPU_THREADS"] = str(settings.asr_cpu_threads)
+        if not spec.gpu:        # also for what numpy computes
+            env["OMP_NUM_THREADS"] = env["ASR_CPU_THREADS"]
     if spec.cwd:
         src = src_dir(spec.cwd)
         cwd = str(src)
@@ -382,8 +423,6 @@ manager = WorkerManager()
 
 
 class WorkerProcessEngine(Engine):
-    # Longest piece of a recording transcribed at once. It bounds the GPU memory and how long others wait.
-    PIECE_SECONDS = 180
     PIECE_TRIES = 10            # when the GPU is full; each try waits up to GPU_WAIT_SECONDS
 
     def __init__(self, name: str, port: int) -> None:
@@ -522,7 +561,8 @@ class WorkerProcessEngine(Engine):
         if r.status_code != 200:
             raise RuntimeError(f"{self.name} worker error: {r.text[:500]}")
         body = r.json()
-        self.gpu_bytes = body.get("gpu_bytes") or self.gpu_bytes
+        if not any("align" in it for it in items):      # that is a second, smaller model
+            self.gpu_bytes = body.get("gpu_bytes") or self.gpu_bytes
         return body["results"]
 
     @staticmethod
@@ -531,7 +571,7 @@ class WorkerProcessEngine(Engine):
             kind, _, msg = res.get("error", "worker failed").partition(": ")
             if kind == "ValueError":
                 raise ValueError(msg)
-            if kind == "OutOfMemoryError":
+            if kind == "OutOfMemoryError" or "out of memory" in msg.lower():      # torch, CTranslate2
                 raise BusyError("the GPU ran out of memory; other programs may be using it. Try again later")
             raise RuntimeError(res.get("error", "worker failed"))
 
@@ -581,41 +621,68 @@ class WorkerProcessEngine(Engine):
                     out[i] = e
         return out  # type: ignore[return-value]
 
-    async def transcribe(self, wav: Path, language: str | None) -> Transcript:
-        """wav: a 16 kHz mono file of any length.
+    async def transcribe(self, wav: Path, language: str | None, timestamps: bool = False) -> Transcript:
+        """wav: a 16 kHz mono file of any length. timestamps: also return the time of every word."""
+        pieces = await asyncio.to_thread(split_at_pauses, wav, self.spec.piece_seconds)
+        items = [{"audio": str(wav), "start": a, "stop": b, "language": language, "timestamps": timestamps}
+                 for a, b in pieces]
+        results = await self._pieces(items)
+        spoken = collections.Counter()
+        for r in results:
+            spoken[r["language"]] += len(r["text"])
+        main = spoken.most_common(1)[0][0]
+        words = None
+        if timestamps:
+            if self.spec.two_passes:
+                said = [i for i, r in enumerate(results) if r["text"]]
+                timed = await self._pieces([{**items[i], "align": results[i]["text"],
+                                             "language": results[i]["language"], "main_language": main} for i in said],
+                                           accepted=True)
+                for i, t in zip(said, timed):
+                    results[i] = t
+            words = []
+            for (start, stop), r in zip(pieces, results):
+                parts = [p for p in r.get("words") or [] if p[0]]
+                if r["text"] and not parts:     # the engine found no times: spread the text evenly
+                    chars = re.findall(r"\s*\S", r["text"])
+                    step = (stop - start) / ASR_RATE / len(chars)
+                    parts = [(c, i * step, (i + 1) * step) for i, c in enumerate(chars)]
+                for n, (text, a, b) in enumerate(parts):
+                    if n == 0 and words and not text[0].isspace() and not (
+                            NO_SPACES.match(text[0]) or NO_SPACES.match(words[-1].text[-1])):
+                        text = f" {text}"
+                    words.append(Word(text, start / ASR_RATE + a, start / ASR_RATE + b))
+        return Transcript(text=join_text([r["text"] for r in results]), language=main, words=words)
+
+    async def _pieces(self, items: list[dict], accepted: bool = False) -> list[dict]:
+        """Run the pieces of one recording in order. accepted: see WorkerManager.submit.
 
         Every piece is a job of its own, so other engines get their turn in between. The next piece is
         always queued already; otherwise the model would leave the GPU after each one."""
-        pieces = await asyncio.to_thread(split_at_pauses, wav, self.PIECE_SECONDS)
-
         async def run(i: int) -> dict:
-            start, stop = pieces[i]
-            item = {"audio": str(wav), "start": start, "stop": stop, "language": language}
+            first = i == 0 and not accepted
             for left in reversed(range(self.PIECE_TRIES)):
                 try:
-                    res = (await manager.submit(self, [item], accepted=i > 0))[0]
+                    res = (await manager.submit(self, [items[i]], accepted=not first))[0]
                     self._check(res)
                     return res
                 except BusyError as e:      # do not lose the finished pieces to a GPU that is full for a while
-                    if i == 0 or not left:
+                    if first or not left:
                         raise
-                    log.warning("piece %d of %d has to wait: %s", i + 1, len(pieces), e)
+                    log.warning("piece %d of %d has to wait: %s", i + 1, len(items), e)
                     await asyncio.sleep(5)
 
         results: list[dict] = []
-        tasks = [asyncio.create_task(run(0))]
+        tasks = [asyncio.create_task(run(0))] if items else []
         try:
-            for i in range(len(pieces)):
-                if i + 1 < len(pieces):
+            for i in range(len(items)):
+                if i + 1 < len(items):
                     tasks.append(asyncio.create_task(run(i + 1)))
                 results.append(await tasks[i])
         finally:
             for t in tasks:         # failed or cancelled: the piece on the GPU is the last one
                 t.cancel()
-        spoken = collections.Counter()
-        for r in results:
-            spoken[r["language"]] += len(r["text"])
-        return Transcript(text=join_text([r["text"] for r in results]), language=spoken.most_common(1)[0][0])
+        return results
 
     def default_voice(self) -> str | None:
         return self.spec.default_voice

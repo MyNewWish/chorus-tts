@@ -19,7 +19,7 @@ from .config import settings
 from .disconnect import until_disconnect
 from .engines.worker import BusyError
 from .schemas import SoundRequest, SpeechRequest
-from .service import PUBLIC_MODEL_NAMES, TTSService, service
+from .service import PUBLIC_MODEL_NAMES, TIMED_FORMATS, TTSService, check_transcript_format, service
 
 log = logging.getLogger("chorus-tts.mcp")
 
@@ -29,7 +29,7 @@ style instructions), and list_voices to discover voices.
 Engines share one GPU and take turns, so a call may wait for others; the first call to an engine loads it
 and may take a while. To generate several clips, one batch call is faster than many single calls.
 Clone a voice once with register_voice, then use its name as `voice`.
-Use transcribe to turn a recording into text.
+Use transcribe to turn a recording into text or subtitles.
 Generated audio is returned inline (base64) and as a download URL."""
 
 # What to tell clients about each engine's `options`; engines that are not listed take none worth naming.
@@ -296,9 +296,9 @@ async def batch_generate_sound_effects(items: list[dict], format: str = "mp3",
 
 @mcp.tool()
 async def transcribe(ctx: Context, audio: str | None = None, url: str | None = None, language: str | None = None,
-                     model: str | None = None) -> str:
-    """Turn the speech in an audio or video file, or behind a link, into text. Returns the text, its language and the
-    length of the recording.
+                     model: str | None = None, response_format: str = "json") -> str:
+    """Turn the speech in an audio or video file, or behind a link, into text or subtitles. Returns the text, its
+    language and the length of the recording.
 
     Args:
         audio: An http(s) URL of the file itself (not of a web page), or the file as base64 or data URI. Use a
@@ -307,21 +307,30 @@ async def transcribe(ctx: Context, audio: str | None = None, url: str | None = N
             yt-dlp add-on on the server.
         language: The spoken language, e.g. en, zh, ja. Leave it out to detect it.
         model: One of: <ASR_MODELS>. Leave it out for the default.
+        response_format: json (only the text), srt or vtt (adds the subtitle file as `subtitles`), or verbose_json
+            (adds `segments` with their start and end in seconds).
     """
+    check_transcript_format(response_format)
+    timed = response_format in TIMED_FORMATS
+
     async def run():
         if audio is None:
-            return await service.transcribe(None, model, language, url)
+            return await service.transcribe(None, model, language, url, timed)
         with tempfile.TemporaryFile() as f:
             await fetch_audio_source(audio, f, settings.asr_max_upload_mb << 20)
             f.seek(0)
-            return await service.transcribe(f, model, language, url)
+            return await service.transcribe(f, model, language, url, timed)
 
     try:
         out = await until_disconnect(ctx.request_context.request, run())
     except ClientDisconnect as e:
         raise ToolError(str(e)) from e
-    return json.dumps({"text": out.text, "language": out.language, "duration_seconds": out.duration,
-                       "engine": out.engine}, ensure_ascii=False)
+    res = {"text": out.text, "language": out.language, "duration_seconds": out.duration, "engine": out.engine}
+    if response_format == "verbose_json":
+        res["segments"] = out.segments
+    elif timed:
+        res["subtitles"] = out.subtitles(response_format)
+    return json.dumps(res, ensure_ascii=False)
 
 
 @mcp.tool()
@@ -359,6 +368,7 @@ async def list_voices(engine: str | None = None, language: str | None = None, li
 
 @mcp.tool()
 async def register_voice(
+    ctx: Context,
     name: str,
     reference_audio: str,
     reference_text: str | None = None,
@@ -371,14 +381,19 @@ async def register_voice(
     Args:
         name: Voice name (letters, digits, _ . -).
         reference_audio: 3-10 s clean speech as base64, data URI, or http(s) URL.
-        reference_text: Exact transcript of the clip (recommended).
+        reference_text: Exact transcript of the clip. If you leave it out and a speech-to-text model is installed,
+            the server transcribes the clip; check `ref_text` in the result, and call again with overwrite to correct it.
         language: Language of the reference speaker.
         description: Free-form note.
         overwrite: Replace an existing voice with the same name.
     """
     data = await load_audio_source(reference_audio)
-    meta = await service.create_voice(name, data, reference_text, language, description, overwrite)
-    return json.dumps(meta)
+    try:
+        meta = await until_disconnect(ctx.request_context.request, service.create_voice(
+            name, data, reference_text, language, description, overwrite))
+    except ClientDisconnect as e:
+        raise ToolError(str(e)) from e
+    return json.dumps(meta, ensure_ascii=False)
 
 
 @mcp.tool()

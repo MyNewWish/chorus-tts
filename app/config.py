@@ -28,7 +28,8 @@ class Settings:
     # Engines that may be used. Only edge is built in; the rest are installed from /ui.
     engines: list[str] = field(default_factory=lambda: _list(
         "ENGINES", "qwen3,kokoro,edge,chatterbox,indextts2,cosyvoice3,f5,piper,breezyvoice,"
-                   "stable-audio-3-sfx,stable-audio-open,qwen3-asr"))
+                   "stable-audio-3-sfx,stable-audio-open,qwen3-asr,qwen3-asr-0.6b,whisper-turbo,"
+                   "whisper-large-v3,whisper-small,parakeet,cohere-nano,sensevoice"))
     # Engine used for OpenAI model names like tts-1 / tts-1-hd / gpt-4o-mini-tts
     default_engine: str = os.getenv("DEFAULT_ENGINE", "qwen3").lower()
     # Engines loaded into system memory at startup and kept there; the rest load on first use.
@@ -72,6 +73,7 @@ class Settings:
     # Speech to text
     asr_max_minutes: float = float(os.getenv("ASR_MAX_MINUTES", "240"))      # longest recording
     asr_max_upload_mb: int = int(os.getenv("ASR_MAX_UPLOAD_MB", "2048"))     # largest file
+    asr_cpu_threads: int = int(os.getenv("ASR_CPU_THREADS", "4"))            # what a speech-to-text engine uses
 
     # Kokoro
     kokoro_repo: str = os.getenv("KOKORO_REPO", "hexgrad/Kokoro-82M")

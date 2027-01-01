@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
-from . import links
+from . import links, subtitles
 from .audio import decode_audio, encode_audio, load_audio_source, media_type, to_asr_wav
 from .config import settings
 from .engines.base import Engine, SynthRequest, SynthResult, VoiceInfo
@@ -38,21 +38,33 @@ MODEL_ALIASES = {
     "stable-audio-3-sfx": "stable-audio-3-sfx", "stable-audio-3-small-sfx": "stable-audio-3-sfx",
     "stable-audio-3": "stable-audio-3-sfx",
     "stable-audio-open": "stable-audio-open", "stable-audio-open-1.0": "stable-audio-open",
-    "qwen3-asr": "qwen3-asr", "qwen3-asr-1.7b": "qwen3-asr",
+    "qwen3-asr": "qwen3-asr", "qwen3-asr-1.7b": "qwen3-asr", "qwen3-asr-0.6b": "qwen3-asr-0.6b",
+    "whisper-turbo": "whisper-turbo", "whisper": "whisper-turbo", "whisper-large-v3-turbo": "whisper-turbo",
+    "whisper-large-v3": "whisper-large-v3", "whisper-large": "whisper-large-v3", "whisper-small": "whisper-small",
+    "parakeet": "parakeet", "parakeet-v3": "parakeet", "parakeet-tdt-0.6b-v3": "parakeet",
+    "cohere-nano": "cohere-nano", "cohere-transcribe-2.0-nano": "cohere-nano",
+    "sensevoice": "sensevoice", "sensevoice-small": "sensevoice",
 }
 PUBLIC_MODEL_NAMES = {"qwen3": "qwen3-tts", "kokoro": "kokoro", "edge": "edge-tts", "chatterbox": "chatterbox",
                       "indextts2": "indextts2", "cosyvoice3": "cosyvoice3", "f5": "f5-tts", "piper": "piper",
                       "breezyvoice": "breezyvoice", "stable-audio-3-sfx": "stable-audio-3-sfx",
-                      "stable-audio-open": "stable-audio-open", "qwen3-asr": "qwen3-asr"}
+                      "stable-audio-open": "stable-audio-open",
+                      **{n: n for n in ("qwen3-asr", "qwen3-asr-0.6b", "whisper-turbo", "whisper-large-v3",
+                                        "whisper-small", "parakeet", "cohere-nano", "sensevoice")}}
 DEFAULT_SOUND_ENGINE = "stable-audio-3-sfx"
 DEFAULT_ASR_ENGINE = "qwen3-asr"
 OPENAI_MODELS = {"tts-1", "tts-1-hd", "gpt-4o-mini-tts", "", "default"}
+# whisper-1 means "the default speech-to-text engine", as tts-1 does for speech. Real Whisper: whisper-turbo etc.
 OPENAI_ASR_MODELS = {"whisper-1", "gpt-4o-transcribe", "gpt-4o-mini-transcribe", "", "default"}
 KIND_USE = {"speech": "generates speech; use /v1/audio/speech",
             "sound": "generates sound effects; use /v1/audio/sound-effects",
             "asr": "turns speech into text; use /v1/audio/transcriptions"}
 KOKORO_VOICE_RE = re.compile(r"^[abefhijpz][fm]_[a-z]+$")
 PIPER_VOICE_RE = re.compile(r"^[a-z]{2,3}_[A-Z]{2}-[A-Za-z0-9_]+-(x_low|low|medium|high)$")
+
+
+TRANSCRIPT_FORMATS = ("json", "text", "srt", "vtt", "verbose_json")
+TIMED_FORMATS = TRANSCRIPT_FORMATS[2:]
 
 
 class UserError(ValueError):
@@ -85,6 +97,17 @@ class TranscriptOutput:
     language: str | None
     duration: float
     engine: str
+    segments: list[dict] | None = None      # with timestamps: id, start, end, text
+    words: list[dict] | None = None         # with timestamps: word, start, end
+
+    def subtitles(self, fmt: str) -> str:
+        """fmt: srt or vtt."""
+        return subtitles.render(self.segments or [], fmt)
+
+
+def check_transcript_format(fmt: str) -> None:
+    if fmt not in TRANSCRIPT_FORMATS:
+        raise UserError(f"unsupported response_format '{fmt}'. Use one of {', '.join(TRANSCRIPT_FORMATS)}")
 
 
 class TTSService:
@@ -296,8 +319,9 @@ class TTSService:
         return MODEL_ALIASES[key]
 
     async def transcribe(self, audio: BinaryIO | None, model: str | None = None, language: str | None = None,
-                         url: str | None = None) -> TranscriptOutput:
-        """audio: an open audio or video file, in any format ffmpeg reads. Or url: a link for yt-dlp."""
+                         url: str | None = None, timestamps: bool = False) -> TranscriptOutput:
+        """audio: an open audio or video file, in any format ffmpeg reads. Or url: a link for yt-dlp.
+        timestamps: also return subtitle segments and words with their times."""
         if (audio is None) == (not url):
             raise UserError("send either audio or a url")
         name = self.route_asr(model)
@@ -319,10 +343,15 @@ class TTSService:
                     await asyncio.to_thread(save)
                 seconds = await to_asr_wav(src, wav, engine.spec.max_seconds)  # type: ignore[attr-defined]
                 src.unlink()        # can be gigabytes
-                out = await engine.transcribe(wav, language)  # type: ignore[attr-defined]
+                out = await engine.transcribe(wav, language, timestamps)  # type: ignore[attr-defined]
             except ValueError as e:
                 raise UserError(str(e)) from e
-        return TranscriptOutput(text=out.text, language=out.language, duration=round(seconds, 3), engine=name)
+        res = TranscriptOutput(text=out.text, language=out.language, duration=round(seconds, 3), engine=name)
+        if timestamps:
+            words = subtitles.merge_words(out.words or [])
+            res.segments = subtitles.segments(words)
+            res.words = [{"word": w.text.strip(), "start": round(w.start, 3), "end": round(w.end, 3)} for w in words]
+        return res
 
     # ------------------------------------------------------------- batches
     async def _batch(self, reqs: list, build) -> list[SpeechOutput | Exception]:
@@ -417,6 +446,15 @@ class TTSService:
             raise UserError(str(e)) from e
         except ValueError as e:
             raise UserError(str(e)) from e
+        if not meta["ref_text"] and self.available("asr"):
+            # Cloning is better with the transcript. Without one the voice works too, so problems are not errors.
+            try:
+                with self.voices.clip(name).open("rb") as f:        # the clip as kept: it may have been cut
+                    heard = (await self.transcribe(f, language=language)).text
+                if heard:
+                    meta = self.voices.set_auto_text(name, meta, heard)
+            except Exception as e:  # noqa: BLE001
+                log.warning("no automatic transcript for the voice %s: %s", name, e)
         return meta
 
     def delete_voice(self, name: str) -> bool:

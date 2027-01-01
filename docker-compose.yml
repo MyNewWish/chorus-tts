@@ -9,7 +9,7 @@ services:
     ports:
       - "${CHORUS_PORT:-8555}:8000"             # host port 8555 -> container 8000
     environment:
-      ENGINES: ${ENGINES:-qwen3,kokoro,edge,chatterbox,indextts2,cosyvoice3,f5,piper,breezyvoice,stable-audio-3-sfx,stable-audio-open,qwen3-asr}
+      ENGINES: ${ENGINES:-qwen3,kokoro,edge,chatterbox,indextts2,cosyvoice3,f5,piper,breezyvoice,stable-audio-3-sfx,stable-audio-open,qwen3-asr,qwen3-asr-0.6b,whisper-turbo,whisper-large-v3,whisper-small,parakeet,cohere-nano,sensevoice}
       DEFAULT_ENGINE: ${DEFAULT_ENGINE:-qwen3}
       QWEN_MODEL_SIZE: ${QWEN_MODEL_SIZE:-1.7B}          # or 0.6B for less VRAM
       QWEN_ENABLE_DESIGN: ${QWEN_ENABLE_DESIGN:-false}   # true loads the 1.7B VoiceDesign model too
@@ -23,6 +23,7 @@ services:
       BATCH_WAIT_MS: ${BATCH_WAIT_MS:-30}
       ASR_MAX_MINUTES: ${ASR_MAX_MINUTES:-240}           # longest recording to transcribe
       ASR_MAX_UPLOAD_MB: ${ASR_MAX_UPLOAD_MB:-2048}      # largest file to transcribe
+      ASR_CPU_THREADS: ${ASR_CPU_THREADS:-4}             # CPU cores for speech to text on the CPU
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:${CHORUS_PORT:-8555}}  # how clients reach the server (file links)
       API_KEY: ${API_KEY:-}                              # set to require Bearer auth on /v1, /admin and /mcp
       ADMIN_ENABLED: ${ADMIN_ENABLED:-true}              # false makes /ui read-only (no installs/downloads)

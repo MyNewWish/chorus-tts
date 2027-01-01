@@ -42,7 +42,7 @@ app = FastAPI(title="chorus-tts", version="1.0.0", lifespan=lifespan,
               description="Many TTS engines behind one OpenAI-compatible API and an MCP endpoint at /mcp: "
                           "Qwen3-TTS, Kokoro, Edge TTS, Chatterbox, IndexTTS-2, CosyVoice 3, F5-TTS, "
                           "BreezyVoice and Piper, with voice cloning and batching, plus Stable Audio sound effects and "
-                          "Qwen3-ASR speech to text")
+                          "speech to text and subtitles with Qwen3-ASR, Whisper, Parakeet and others")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
                    expose_headers=["X-TTS-Engine", "X-Audio-Duration", "X-Seed", "Mcp-Session-Id"])
 
