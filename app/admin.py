@@ -238,10 +238,10 @@ async def clear():
 
 
 @router.get("/history")
-async def get_history(kind: Literal[KINDS] | None = None, before: int | None = None, limit: int = Query(50, ge=1, le=200)):
-    """What was created, newest first, with a summary of the generated files. `before`: the id of the last entry seen."""
+async def get_history(kind: Literal[KINDS] | None = None, page: int = Query(1, ge=1, le=10**6), limit: int = Query(50, ge=1, le=200)):
+    """What was created, newest first, with a summary of the generated files. `counts` has the number of entries per kind."""
     _guard()        # it shows what people wrote and said
-    entries = history.page(kind, before, limit)
+    entries = history.page(kind, page, limit)
     for e in entries:
         path = settings.outputs_dir / e["file"] if e["file"] else None
         e["url"] = f"/files/{e['file']}" if path and path.is_file() else None

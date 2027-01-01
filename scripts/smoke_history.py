@@ -53,8 +53,8 @@ assert made["url"].endswith(long["url"]) and c.get(long["url"]).status_code == 2
 print("ok what MCP and the API created, and what failed")
 
 assert [e["kind"] for e in history(kind="transcript")["data"]] == ["transcript"]
-first = history(limit=2)["data"]
-assert [e["id"] for e in first + history(limit=200, before=first[-1]["id"])["data"]] == [e["id"] for e in h["data"]]
+pages = [[e["id"] for e in history(limit=4, page=n)["data"]] for n in (1, 2, 3)]
+assert [len(p) for p in pages] == [4, 2, 0] and sum(pages, []) == [e["id"] for e in h["data"]], pages
 assert c.get("/admin/history", params={"kind": "x"}).status_code == 422
 print("ok filter and pages")
 

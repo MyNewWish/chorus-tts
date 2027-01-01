@@ -65,10 +65,10 @@ class History:
         if entry is not None:
             self._run("UPDATE history SET file=? WHERE id=?", file, entry)
 
-    def page(self, kind: str | None, before: int | None, limit: int) -> list[dict]:
-        """Newest first, older than the entry `before`. Long texts are cut; `get` has all of it."""
-        cur = self._run("SELECT *, length(text) > ? AS cut FROM history WHERE (? IS NULL OR kind=?) AND (? IS NULL OR id<?) "
-                        "ORDER BY id DESC LIMIT ?", SHOWN_CHARS, kind, kind, before, before, limit)
+    def page(self, kind: str | None, page: int, limit: int) -> list[dict]:
+        """Newest first; the first page is 1. Long texts are cut; `get` has all of it."""
+        cur = self._run("SELECT *, length(text) > ? AS cut FROM history WHERE (? IS NULL OR kind=?) "
+                        "ORDER BY id DESC LIMIT ? OFFSET ?", SHOWN_CHARS, kind, kind, limit, (page - 1) * limit)
         return [{**dict(r), "text": r["text"][:SHOWN_CHARS], "cut": bool(r["cut"])} for r in cur] if cur else []
 
     def counts(self) -> dict[str, int]:

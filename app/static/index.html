@@ -148,7 +148,7 @@
       <div class="muted" id="hist-note"></div></div>
     <div class="row filter" id="hist-filter" role="group" aria-label="Filter the history by type"></div>
     <div id="hist-list" class="card" hidden></div>
-    <div class="row" style="margin-top:14px"><button id="hist-more" hidden>Show more</button></div>
+    <div class="row" id="hist-pages" style="margin-top:14px;justify-content:center" hidden><button data-p="first">First</button><button data-p="prev">Previous</button><span id="hist-page" class="muted" role="status"></span><button data-p="next">Next</button><button data-p="last">Last</button></div>
   </section>
 
   <section id="tab-jobs" hidden>
@@ -580,10 +580,11 @@ async function openLog(id) {
 $("#l-close").onclick = () => { clearTimeout(logTimer); $("#logdlg").close(); };
 
 const HIST = { speech: "Speech", sound: "Sound effects", transcript: "Speech to text", video: "Videos" };
-let histKind = "", histLast = null;
+const HIST_ROWS = 50;
+let histKind = "", histPage = 1, histPages = 1;
 
-async function loadHistory(more = false) {
-  const q = new URLSearchParams(); if (histKind) q.set("kind", histKind); if (more && histLast) q.set("before", histLast);
+async function loadHistory(page = histPage) {
+  const q = new URLSearchParams({ page, limit: HIST_ROWS }); if (histKind) q.set("kind", histKind);
   try {
     const h = await api("/admin/history?" + q).then(r => r.json());
     const count = (n, one) => `${n.toLocaleString()} ${one}${n === 1 ? "" : "s"}`, { audio, video } = h.files, hours = Math.round(h.keep_seconds / 360) / 10;
@@ -592,13 +593,15 @@ async function loadHistory(more = false) {
     $("#hist-clear").disabled = !h.enabled && !(audio.files + video.files);
     const all = Object.values(h.counts).reduce((a, b) => a + b, 0), button = (k, label, n) => `<button data-kind="${k}" aria-pressed="${k === histKind}">${label} (${n.toLocaleString()})</button>`;
     $("#hist-filter").innerHTML = h.enabled ? button("", "All", all) + Object.keys(HIST).filter(k => h.counts[k] || k === histKind).map(k => button(k, HIST[k], h.counts[k] || 0)).join("") : "";
-    const rows = h.data.map(histRow).join("");
-    if (more) $("#hist-list").insertAdjacentHTML("beforeend", rows);
-    else $("#hist-list").innerHTML = rows || `<p class="muted">${h.enabled ? "Nothing yet." : "The history is turned off (HISTORY=false)."}</p>`;
+    histPages = Math.max(1, Math.ceil((histKind ? h.counts[histKind] || 0 : all) / HIST_ROWS));
+    if (page > histPages) return loadHistory(histPages);     // the last entries of this page were deleted
+    histPage = page;
+    $("#hist-page").textContent = `Page ${page} of ${histPages.toLocaleString()}`;
+    $("#hist-pages").hidden = histPages < 2;
+    $("#hist-pages").querySelectorAll("button").forEach(b => b.disabled = ["first", "prev"].includes(b.dataset.p) ? page === 1 : page === histPages);
+    $("#hist-list").innerHTML = h.data.map(histRow).join("") || `<p class="muted">${h.enabled ? "Nothing yet." : "The history is turned off (HISTORY=false)."}</p>`;
     $("#hist-list").hidden = false;
-    if (h.data.length) histLast = h.data.at(-1).id;
-    $("#hist-more").hidden = h.data.length < 50;
-  } catch (err) { $("#hist-list").innerHTML = `<p class="err">${esc(err.message)}</p>`; $("#hist-list").hidden = false; $("#hist-more").hidden = true; }
+  } catch (err) { $("#hist-list").innerHTML = `<p class="err">${esc(err.message)}</p>`; $("#hist-list").hidden = false; }
 }
 
 function histRow(x) {
@@ -613,8 +616,12 @@ function histRow(x) {
 }
 
 $("#hist-refresh").onclick = () => loadHistory();
-$("#hist-more").onclick = () => loadHistory(true);
-$("#hist-filter").onclick = (ev) => { const b = ev.target.closest("button"); if (b) { histKind = b.dataset.kind; loadHistory(); } };
+$("#hist-pages").onclick = async (ev) => {
+  const p = ev.target.dataset.p; if (!p) return;
+  await loadHistory({ first: 1, prev: histPage - 1, next: histPage + 1, last: histPages }[p]);
+  $("#tab-history").scrollIntoView();
+};
+$("#hist-filter").onclick = (ev) => { const b = ev.target.closest("button"); if (b) { histKind = b.dataset.kind; loadHistory(1); } };
 $("#hist-list").onclick = async (ev) => {
   const b = ev.target.closest("button[data-h]"); if (!b) return;
   const row = b.closest(".hist"), path = `/admin/history/${row.dataset.id}`;
