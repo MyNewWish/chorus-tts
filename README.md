@@ -7,7 +7,7 @@
 Running modern TTS models yourself usually means hours of fighting Python versions, virtual environments, CUDA and torch versions that conflict between engines. That's especially painful on Windows. chorus-tts is one small Docker image for NVIDIA GPUs. You pull it, start it, open a web page and click **Install** on the engines you want.
 
 * **Nine engines:** Qwen3-TTS, Kokoro, Edge TTS, Chatterbox, IndexTTS-2, CosyVoice 3, F5-TTS, BreezyVoice and Piper.
-* **Speech to text** for audio and video files, in 30 languages, with Qwen3-ASR.
+* **Speech to text and subtitles** for audio and video files, in up to 100 languages, with Qwen3-ASR, Whisper, Parakeet and others, on the GPU or the CPU.
 * **Sound effects** from a text description, with Stable Audio 3 Small-SFX and Stable Audio Open 1.0.
 * **Shares your GPU:** models take turns, and leave the GPU as soon as they have nothing to do.
 * **Voice cloning** from a 3–10 second clip of anyone speaking (with their permission).
@@ -106,7 +106,7 @@ Open **http://localhost:8555/ui**. The tabs are:
   * **Test** loads the engine, generates a sample and lets you play it back.
   * **Enabled / Disabled** shows or hides an engine in the API and MCP right away. Its files stay on disk.
   * **Uninstall** deletes an engine and its model to free disk space. Your cloned voices are kept.
-* **Playground:** pick any installed voice or sound engine and type text, or describe a sound. You can choose a voice, style instructions and speed, or upload a reference clip to clone a voice.
+* **Playground:** pick any installed engine. Voices: type text, choose a voice, style instructions and speed, or upload a reference clip to clone a voice. Sound effects: describe the sound. Speech to text: upload a file or record with your microphone, and get text or subtitles. Browsers allow the microphone only on `localhost` or `https` pages.
 * **Jobs:** past installs and tests with their logs. **Clear logs and generated audio** deletes those logs and all generated audio files; engines, models and cloned voices are kept. Generated files are also deleted by themselves after a day.
 * **Connect:** ready-to-paste setup for Claude Code, Claude Desktop, Cursor, VS Code and curl, with a **Test connection** button.
 
@@ -127,7 +127,7 @@ Install the ones you want from the **Engines** tab in `/ui`. Only Edge TTS works
 | [Piper](https://github.com/OHF-Voice/piper1-gpl) | `piper` | ❌ | Hundreds of light voices on the CPU (`en_US-lessac-medium` …) |
 | [Stable Audio 3 Small-SFX](https://huggingface.co/stabilityai/stable-audio-3-small-sfx) | `stable-audio-3-sfx` | – | Sound effects up to 120 s, stereo |
 | [Stable Audio Open 1.0](https://huggingface.co/stabilityai/stable-audio-open-1.0) | `stable-audio-open` | – | Sound effects and short music loops up to 47 s, stereo; slower |
-| [Qwen3-ASR 1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) | `qwen3-asr` | – | Speech to text in 30 languages, also for recordings of an hour or more; about 5 GB of GPU memory |
+| Speech to text | [8 models](#speech-to-text) | – | Recordings of any length, subtitles; on the GPU or the CPU |
 
 Choosing an engine:
 
@@ -183,6 +183,9 @@ curl localhost:8555/v1/audio/speech -H 'content-type: application/json' \
 ```
 
 **Tip:** include `reference_text`, the exact words spoken in the clip. It makes clones clearly better.
+
+If you save a voice without it and a speech-to-text engine is installed, the server transcribes the clip for you. The response then has `"ref_text_auto": true` and the text in `ref_text`. If a word is wrong, save the voice again with the right `reference_text` and `overwrite=true`.
+
 List saved voices with `GET /v1/audio/voices` and delete one with `DELETE /v1/audio/voices/{name}`.
 
 ### Many lines at once (batch)
@@ -226,7 +229,26 @@ Fields: `prompt`, `model` (default `stable-audio-3-sfx`), `duration` in seconds 
 
 ### Speech to text
 
-Install **Qwen3-ASR 1.7B** in `/ui` first. Then send an audio or video file; any format ffmpeg reads works, such as mp3, m4a, wav or mp4.
+Install one or more of these in `/ui` first:
+
+| Engine | `model` name | Runs on | Languages | Download* | 64-minute lecture** |
+|---|---|---|---|---|---|
+| [Qwen3-ASR 1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) | `qwen3-asr` | GPU, 5 GB | 30 | 6.5 GB | 6.3 min, 6.2% |
+| [Qwen3-ASR 0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) | `qwen3-asr-0.6b` | GPU, 2.5 GB | 30 | 3.7 GB | 6.0 min, 8.1% |
+| [Whisper turbo](https://huggingface.co/openai/whisper-large-v3-turbo) | `whisper-turbo` | GPU, 2.5 GB | 100 | 1.6 GB | 1.0 min, 3.7% |
+| [Whisper large-v3](https://huggingface.co/openai/whisper-large-v3) | `whisper-large-v3` | GPU, 4 GB | 100 | 3.1 GB | 3.0 min, 4.9% |
+| [Whisper small](https://huggingface.co/openai/whisper-small) | `whisper-small` | CPU | 99 | 0.5 GB | not measured |
+| [Parakeet v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) | `parakeet` | CPU | 25 European | 0.7 GB | 1.8 min, 8.4% |
+| [Cohere Transcribe 2 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) | `cohere-nano` | CPU | 14 | 0.5 GB | 3.2 min, 8.2% |
+| [SenseVoice Small](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) | `sensevoice` | CPU | Chinese, Cantonese, English, Japanese, Korean | 0.25 GB | 1.3 min, 6.9% |
+
+\* The model alone. \** Time, and the share of words that differ from the human-made captions. Measured on an RTX 4080 SUPER, and with `ASR_CPU_THREADS=4` on the CPU (those models alone, outside the server). One English lecture is a rough guide, not a ranking.
+
+* **Qwen3-ASR 1.7B** is the default. On short recordings of native speakers it made slightly fewer mistakes than Whisper turbo in six of seven languages (Arabic, Chinese, English, German, Korean, Vietnamese; not Japanese).
+* **Whisper turbo** is about six times as fast, and knows the most languages. It may write Chinese in Traditional characters.
+* **The CPU engines** never wait for the GPU. Parakeet and Cohere Nano do not report which language they heard.
+
+Then send an audio or video file; any format ffmpeg reads works, such as mp3, m4a, wav or mp4.
 
 ```bash
 curl localhost:8555/v1/audio/transcriptions -F file=@meeting.mp3
@@ -244,9 +266,17 @@ client = OpenAI(base_url="http://localhost:8555/v1", api_key="none")
 print(client.audio.transcriptions.create(model="whisper-1", file=open("meeting.mp3", "rb")).text)
 ```
 
-Fields: `file` or `url`, `model` (default `qwen3-asr`; `whisper-1` and OpenAI's other transcription model names use the default), `language` (detected when left out) and `response_format` (`json` or `text`). Timestamps and subtitles are not supported yet.
+Fields: `file` or `url`, `model`, `language` (detected when left out) and `response_format`. Without a `model`, the server uses `qwen3-asr`, or another installed engine when that one is missing. So do `whisper-1` and OpenAI's other transcription model names; for real Whisper ask for `whisper-turbo`.
 
-**Long recordings** are cut at pauses, transcribed in pieces of up to 3 minutes and returned as one text. An hour takes about 6 minutes on an RTX 4080 SUPER, and other engines get their turn in between. The answer comes when everything is done, so give your client a long timeout (the OpenAI client stops after 10 minutes by default). Closing the connection stops the work; a cancel message sent over MCP does not. The limits are 4 hours and 2 GB; change them with `ASR_MAX_MINUTES` and `ASR_MAX_UPLOAD_MB`.
+**Subtitles:** set `response_format` to `srt` or `vtt`:
+
+```bash
+curl localhost:8555/v1/audio/transcriptions -F file=@talk.mp4 -F response_format=srt -o talk.srt
+```
+
+`verbose_json` returns the same pieces as `segments` with `start` and `end` in seconds; add `-F "timestamp_granularities[]=word"` for the time of every word. It follows OpenAI's format, but `language` is a code such as `en`, and fields about the model's inner workings are left out. Qwen3-ASR has timestamps for 11 of its languages (Chinese, Cantonese, English, French, German, Italian, Japanese, Korean, Portuguese, Russian, Spanish); the other engines have them for all of theirs.
+
+**Long recordings** are cut at pauses, transcribed in pieces (up to 3 minutes, or 30 seconds with some engines) and returned as one text. Other engines get their turn in between. The answer comes when everything is done, so give your client a long timeout (the OpenAI client stops after 10 minutes by default). Closing the connection stops the work; a cancel message sent over MCP does not. The limits are 4 hours and 2 GB; change them with `ASR_MAX_MINUTES` and `ASR_MAX_UPLOAD_MB`.
 
 **From a link:** click **Install** under **Transcribe from links** on the Engines tab of `/ui` (about 45 MB). It adds [yt-dlp](https://github.com/yt-dlp/yt-dlp), which knows YouTube and many other sites. Then send `url` instead of `file`:
 
@@ -284,7 +314,7 @@ Generic client config:
 If you set an `API_KEY`, add `"headers": { "Authorization": "Bearer <API_KEY>" }`.
 
 * The endpoint is `http://<host>:8555/mcp` (Streamable HTTP only; there is no stdio transport).
-* The tools are `text_to_speech`, `clone_voice_speech`, `design_voice_speech`, `batch_text_to_speech`, `generate_sound_effect`, `batch_generate_sound_effects`, `transcribe`, `list_models`, `list_voices`, `register_voice` and `delete_voice`. The two sound tools appear once a sound model is installed, and `transcribe` once a speech-to-text model is. `transcribe` takes a link to the file itself, or the file as base64 up to about 40 MB; with the yt-dlp add-on, `url` takes the link of a video or podcast episode.
+* The tools are `text_to_speech`, `clone_voice_speech`, `design_voice_speech`, `batch_text_to_speech`, `generate_sound_effect`, `batch_generate_sound_effects`, `transcribe`, `list_models`, `list_voices`, `register_voice` and `delete_voice`. The two sound tools appear once a sound model is installed, and `transcribe` once a speech-to-text model is. `transcribe` takes a link to the file itself, or the file as base64 up to about 40 MB; with the yt-dlp add-on, `url` takes the link of a video or podcast episode. `response_format` `srt` or `vtt` returns subtitles.
 * Results include a download link to the audio and, unless `include_audio=false`, the audio itself. If clients reach the server by another address than `localhost:8555`, set `PUBLIC_BASE_URL` to that address so the links work.
 
 ## Configuration
@@ -326,6 +356,7 @@ Then run `docker compose up -d` again. With `docker run`, pass each setting as `
 | `BATCH_WAIT_MS` | `30` | How long Qwen3 waits to group requests together |
 | `ASR_MAX_MINUTES` | `240` | Longest recording that can be transcribed |
 | `ASR_MAX_UPLOAD_MB` | `2048` | Largest file that can be transcribed |
+| `ASR_CPU_THREADS` | `4` | CPU cores a speech-to-text engine on the CPU may use |
 | `HF_DOWNLOAD_WORKERS` | `8` | Files downloaded in parallel per model |
 | `HF_XET_HIGH_PERFORMANCE` | `1` | Faster downloads of large files (more CPU and RAM); `0` to turn off |
 
@@ -352,6 +383,10 @@ chorus-tts itself is released under the [MIT License](LICENSE). That covers this
 | Engine | License | Acceptance in `/ui` |
 |---|---|---|
 | Qwen3-TTS, Qwen3-ASR, Kokoro, CosyVoice 3, BreezyVoice | Apache-2.0 | – |
+| Whisper (turbo, large-v3, small), faster-whisper | MIT | – |
+| Cohere Transcribe 2 Nano | Apache-2.0 | – |
+| Parakeet TDT 0.6B v3 | **CC-BY-4.0** by NVIDIA: name the source when you pass it on. Converted to ONNX by istupakov | – |
+| SenseVoice Small | **FunASR Model License** by Alibaba: free to use and share when you name the source, the authors and the model | required |
 | Chatterbox | MIT. Every output carries an imperceptible Perth watermark | notice only |
 | Edge TTS | Microsoft online service: your text is sent to Microsoft | notice only |
 | F5-TTS | Code MIT; **pretrained weights CC-BY-NC-4.0** (non-commercial) | required |

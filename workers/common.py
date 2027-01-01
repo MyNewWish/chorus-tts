@@ -14,8 +14,11 @@ and only needs numpy. The main app talks to it over 127.0.0.1:
 
 Item keys: text, voice, language, instructions, speed, ref_audio (wav path), ref_text, voice_design,
 options (dict). Audio is mono unless the engine sets `stereo`.
-ASR engines get only audio (path of a 16 kHz mono wav), start and stop (the samples to transcribe) and
-language, and their synth returns a dict.
+ASR engines get only audio (path of a 16 kHz mono wav), start and stop (the samples to transcribe), language
+and timestamps, and their synth returns a dict. With timestamps it also has words: [[text, start, end], ...] in
+seconds from `start`. Joined, the texts are the transcript, so they carry its spaces and punctuation; they may be
+parts of words. Engines with `two_passes` return words only for a second request, with the transcript in align and the language of most of
+the recording in main_language.
 Requests are handled one at a time (single thread) so GPU work never overlaps.
 """
 from __future__ import annotations
@@ -180,6 +183,26 @@ def iso_lang(lang: str | None) -> str | None:
     if key in LANG_CODES:
         return LANG_CODES[key]
     return key.replace("_", "-").split("-")[0] or None
+
+
+# Names people use for speech-to-text languages; other languages are given by code.
+ASR_LANG_NAMES = {**{k: v for k, v in LANG_CODES.items() if v}, "cantonese": "yue", "indonesian": "id", "thai": "th",
+                  "vietnamese": "vi", "malay": "ms", "danish": "da", "finnish": "fi", "czech": "cs", "filipino": "fil",
+                  "persian": "fa", "greek": "el", "romanian": "ro", "hungarian": "hu", "macedonian": "mk",
+                  "ukrainian": "uk", "bulgarian": "bg", "croatian": "hr", "slovak": "sk", "slovenian": "sl",
+                  "estonian": "et", "latvian": "lv", "lithuanian": "lt", "maltese": "mt", "hebrew": "he",
+                  "norwegian": "no"}
+
+
+def asr_language(lang: str | None, supported) -> str | None:
+    """'en', 'en-US' or 'English' -> 'en'; None or 'auto' -> None (detect it)."""
+    key = (lang or "auto").strip().lower().replace("_", "-")
+    if key in ("", "auto"):
+        return None
+    code = ASR_LANG_NAMES.get(key) or key.split("-")[0]
+    if code not in supported:
+        raise ValueError(f"unsupported language '{lang}'. Use one of {list(supported)}, or leave it out to detect it")
+    return code
 
 
 def guess_lang(text: str) -> str:

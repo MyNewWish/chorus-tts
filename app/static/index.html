@@ -32,7 +32,7 @@
   .sys { display: flex; gap: 8px; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
   .grow { flex: 1; }
   input, select, textarea, button { font: inherit; color: inherit; }
-  input[type=text], input[type=password], select, textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
+  input[type=text], input[type=password], input[type=number], select, textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
   textarea { width: 100%; resize: vertical; }
   button { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
   button:hover:not(:disabled) { border-color: var(--accent); }
@@ -45,7 +45,6 @@
   nav.tabs { display: flex; gap: 6px; margin-bottom: 16px; }
   nav.tabs button.active { background: var(--accent-weak); border-color: var(--accent); color: var(--accent); }
   .grid > div { display: contents; }
-  .grid > div[hidden] { display: none; }
   .filter { margin-bottom: 14px; }
   .filter button { border-radius: 999px; padding: 4px 12px; font-size: 13px; }
   .filter button[aria-pressed="true"] { background: var(--accent-weak); border-color: var(--accent); color: var(--accent); }
@@ -86,6 +85,7 @@
   .switch { font-size: 13px; font-weight: 400; display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
   .card.off > :not(h3):not(.row) { opacity: .55; }
   .err { color: var(--bad); white-space: pre-wrap; }
+  [hidden] { display: none !important; }  /* also where a rule above sets display */
 </style>
 </head>
 <body>
@@ -112,16 +112,22 @@
       <label>Engine <select id="pg-engine"></select></label>
       <label data-for="speech">Voice <select id="pg-voice"></select></label>
       <label data-for="sound" hidden>Seconds <input type="number" id="pg-duration" min="1" step="0.5" value="5"></label>
-      <label class="full"><span id="pg-text-label">Text</span> <textarea id="pg-text" rows="4">Hello! This is chorus TTS, many engines with one voice.</textarea></label>
-      <label data-for="speech">Language (optional) <input type="text" id="pg-lang" placeholder="en, zh, ja, Auto…"></label>
-      <label>Format <select id="pg-format"><option>mp3</option><option>wav</option><option>opus</option><option>flac</option></select></label>
+      <label class="full" data-for="speech sound"><span id="pg-text-label">Text</span> <textarea id="pg-text" rows="4">Hello! This is chorus TTS, many engines with one voice.</textarea></label>
+      <label data-for="speech asr">Language (optional) <input type="text" id="pg-lang" placeholder="en, zh, ja, Auto…"></label>
+      <label data-for="speech sound">Format <select id="pg-format"><option>mp3</option><option>wav</option><option>opus</option><option>flac</option></select></label>
       <label class="full" data-for="sound" hidden>Avoid (optional) <input type="text" id="pg-negative" placeholder="e.g. music, voices"></label>
       <label class="full" data-for="speech">Instructions / style (Qwen3, IndexTTS-2, CosyVoice 3) <input type="text" id="pg-instr" placeholder="e.g. cheerful and a little fast"></label>
       <label data-for="speech">Speed <span class="row"><input type="range" id="pg-speed" min="0.5" max="2" step="0.05" value="1" style="flex:1"><span id="pg-speed-v">1.00×</span></span></label>
-      <label>Seed (optional) <input type="text" id="pg-seed" placeholder="42"></label>
+      <label data-for="speech sound">Seed (optional) <input type="text" id="pg-seed" placeholder="42"></label>
       <div class="full" id="pg-clone">
         <label>Clone a voice: reference clip (3–10 s), leave empty to use the preset voice <input type="file" id="pg-ref" accept="audio/*"></label>
         <label style="margin-top:8px">Exact transcript of the clip (improves cloning) <input type="text" id="pg-ref-text"></label>
+      </div>
+      <label data-for="asr" hidden>Result <select id="pg-tformat"><option value="text">Text</option><option value="srt">Subtitles (SRT)</option><option value="vtt">Subtitles (WebVTT)</option></select></label>
+      <label class="full" data-for="asr" hidden>Audio or video file <input type="file" id="pg-file" accept="audio/*,video/*"></label>
+      <div class="full" data-for="asr" hidden>
+        <div class="row"><button id="pg-rec">Record</button><span class="muted" id="pg-rec-status" role="status">or record from your microphone</span></div>
+        <audio controls id="pg-rec-play" style="margin-top:8px" hidden></audio>
       </div>
       <div class="full row"><button class="primary" id="pg-go">Generate</button><span id="pg-status" class="muted"></span></div>
       <div class="full" id="pg-out"></div>
@@ -230,6 +236,14 @@ async function api(path, opts = {}) {
     throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
   }
   return r;
+}
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); }
+  catch {  // clipboard API needs a secure context; fall back to a hidden textarea
+    const t = document.createElement("textarea"); t.value = text; document.body.appendChild(t); t.select();
+    document.execCommand("copy"); t.remove();
+  }
 }
 
 // ------------------------------------------------------------------ tabs
@@ -533,20 +547,23 @@ const MODEL_IDS = { qwen3: "qwen3-tts", kokoro: "kokoro", edge: "edge-tts", chat
   cosyvoice3: "cosyvoice3", f5: "f5-tts", piper: "piper", breezyvoice: "breezyvoice" };  // others: same as the name
 function fillEngineSelect() {
   const sel = $("#pg-engine"); const cur = sel.value;
-  const ready = engines.filter(e => usable(e) && e.type !== "asr");
-  sel.innerHTML = ready.map(e => `<option value="${e.name}">${esc(e.title)}${e.type === "sound" ? " (sound effects)" : ""}</option>`).join("");
+  const ready = engines.filter(usable);
+  sel.innerHTML = ready.map(e => `<option value="${e.name}">${esc(e.title)}${{ sound: " (sound effects)", asr: " (speech to text)" }[e.type] || ""}</option>`).join("");
   if (ready.some(e => e.name === cur)) sel.value = cur;
   if (sel.value !== sel.dataset.loaded) loadVoices();
 }
 async function loadVoices() {
   const sel = $("#pg-engine"); const name = sel.value; sel.dataset.loaded = name;
   const e = engines.find(x => x.name === name);
-  const sound = !!e && e.type === "sound";
-  document.querySelectorAll("#tab-playground [data-for]").forEach(x => x.hidden = (x.dataset.for === "sound") !== sound);
+  const type = e ? e.type : "speech", sound = type === "sound";
+  document.querySelectorAll("#tab-playground [data-for]").forEach(x => x.hidden = !x.dataset.for.split(" ").includes(type));
+  $("#pg-go").textContent = type === "asr" ? "Transcribe" : "Generate";
+  $("#pg-lang").placeholder = type === "asr" ? "en, zh, ja… (detected when empty)" : "en, zh, ja, Auto…";
+  if (type !== "asr" && recorder) recorder.stop();
   $("#pg-text-label").textContent = sound ? "Describe the sound (in English)" : "Text";
   $("#pg-clone").hidden = !(e && e.voice_clone);
   const vs = $("#pg-voice"); vs.innerHTML = `<option value="">(default)</option>`;
-  if (!name || sound) return;
+  if (!name || type !== "speech") return;
   try {
     const r = await api(`/v1/audio/voices?engine=${encodeURIComponent(name)}`).then(r => r.json());
     const clones = await api(`/v1/audio/voices?engine=clone`).then(r => r.json()).catch(() => ({ data: [] }));
@@ -555,14 +572,81 @@ async function loadVoices() {
     vs.innerHTML += opts.join("");
   } catch {}
 }
-$("#pg-engine").onchange = loadVoices;
+$("#pg-engine").onchange = () => { $("#pg-out").innerHTML = ""; $("#pg-status").textContent = ""; loadVoices(); };
+
+// Speech to text: a file or a recording; the one chosen last is sent.
+let recorder = null, recording = null;
+$("#pg-rec").onclick = async () => {
+  if (recorder) return recorder.stop();
+  const status = $("#pg-rec-status");
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+    status.textContent = window.isSecureContext ? "This browser cannot record. Choose a file instead."
+      : "Browsers allow the microphone only on https pages or on localhost. Open this page that way, or choose a file instead.";
+    return;
+  }
+  $("#pg-rec").disabled = true;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const chunks = [], rec = new MediaRecorder(stream), started = Date.now();
+    const show = () => status.textContent = `recording… ${Math.round((Date.now() - started) / 1000)} s`;
+    const timer = setInterval(show, 500);
+    rec.ondataavailable = (ev) => chunks.push(ev.data);
+    rec.onstop = () => {
+      clearInterval(timer); stream.getTracks().forEach(t => t.stop());
+      recorder = null; recording = new Blob(chunks, { type: rec.mimeType });
+      const player = $("#pg-rec-play");
+      if (player.src) URL.revokeObjectURL(player.src);
+      player.src = URL.createObjectURL(recording); player.hidden = false;
+      $("#pg-rec").textContent = "Record again"; $("#pg-file").value = "";
+      status.textContent = "recorded; listen to it, then transcribe";
+    };
+    rec.start(); recorder = rec; show();
+    $("#pg-rec").textContent = "Stop"; $("#pg-rec-play").hidden = true;
+  } catch (err) {
+    status.textContent = err.name === "NotAllowedError" ? "The browser blocked the microphone. Allow it in the site settings next to the address, or choose a file instead."
+      : err.name === "NotFoundError" ? "No microphone found. Connect one, or choose a file instead." : `Could not record: ${err.message}`;
+  }
+  $("#pg-rec").disabled = false;
+};
+$("#pg-file").onchange = () => {
+  if (!$("#pg-file").files.length) return;
+  recording = null; $("#pg-rec-play").hidden = true; $("#pg-rec").textContent = "Record";
+  $("#pg-rec-status").textContent = "or record from your microphone";
+};
+
+async function transcribe(name) {
+  if (recorder) return alert("Stop the recording first.");
+  const clip = recording || $("#pg-file").files[0];
+  if (!clip) return alert("Choose a file or record something first.");
+  const format = $("#pg-tformat").value, form = new FormData();
+  form.append("file", clip, clip.name || "recording"); form.append("model", name); form.append("response_format", format);
+  if ($("#pg-lang").value.trim()) form.append("language", $("#pg-lang").value.trim());
+  $("#pg-go").disabled = true; $("#pg-out").innerHTML = "";
+  const t0 = performance.now(), secs = () => ((performance.now() - t0) / 1000).toFixed(0);
+  const show = () => $("#pg-status").innerHTML = `<span class="spinner"></span> transcribing… ${secs()} s (the first call to an engine loads it; long recordings take minutes)`;
+  show(); const timer = setInterval(show, 1000);
+  try {
+    const text = await api("/v1/audio/transcriptions", { method: "POST", body: form }).then(r => r.text());
+    clearInterval(timer); $("#pg-status").textContent = `${name} · done in ${secs()} s`;
+    if (!text.replace("WEBVTT", "").trim()) $("#pg-out").innerHTML = `<p class="muted">No speech was heard.</p>`;
+    else {
+      $("#pg-out").innerHTML = `<pre id="pg-transcript" style="white-space:pre-wrap;max-height:420px;overflow:auto"></pre>
+        <div class="row"><button id="pg-copy">Copy</button><a id="pg-save" download="transcript.${format === "text" ? "txt" : format}">Download</a></div>`;
+      $("#pg-transcript").textContent = text;
+      $("#pg-save").href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+      $("#pg-copy").onclick = async () => { await copyText(text); $("#pg-copy").textContent = "Copied"; setTimeout(() => { if ($("#pg-copy")) $("#pg-copy").textContent = "Copy"; }, 1500); };
+    }
+  } catch (err) { $("#pg-status").textContent = ""; $("#pg-out").innerHTML = `<div class="err">${esc(err.message)}</div>`; }
+  clearInterval(timer); $("#pg-go").disabled = false; refresh();
+}
 $("#pg-speed").oninput = () => $("#pg-speed-v").textContent = Number($("#pg-speed").value).toFixed(2) + "×";
 const fileB64 = (f) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f); });
 
 $("#pg-go").onclick = async () => {
   const name = $("#pg-engine").value;
   if (!name) return alert("Install or enable an engine first (Engines tab).");
-  const sound = engines.find(x => x.name === name).type === "sound";
+  const type = engines.find(x => x.name === name).type, sound = type === "sound";
+  if (type === "asr") return transcribe(name);
   let body = { model: MODEL_IDS[name] || name, input: $("#pg-text").value, response_format: $("#pg-format").value,
     speed: Number($("#pg-speed").value) };
   if ($("#pg-voice").value) body.voice = $("#pg-voice").value;
@@ -632,12 +716,7 @@ with client.audio.speech.with_streaming_response.create(
 $("#tab-connect").addEventListener("click", async (ev) => {
   const b = ev.target.closest("button[data-copy]");
   if (!b) return;
-  const text = $(b.dataset.copy).textContent;
-  try { await navigator.clipboard.writeText(text); }
-  catch {  // clipboard API needs a secure context; fall back to a hidden textarea
-    const t = document.createElement("textarea"); t.value = text; document.body.appendChild(t); t.select();
-    document.execCommand("copy"); t.remove();
-  }
+  await copyText($(b.dataset.copy).textContent);
   const old = b.textContent; b.textContent = "Copied"; setTimeout(() => b.textContent = old, 1200);
 });
 

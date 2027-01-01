@@ -28,9 +28,17 @@ class SynthResult:
 
 
 @dataclass
+class Word:
+    text: str                           # with its punctuation, and the space before it if there is one
+    start: float                        # seconds
+    end: float
+
+
+@dataclass
 class Transcript:
     text: str
-    language: str | None                # code of the spoken language; None when nothing was said
+    language: str | None                # code of the spoken language; None when nothing was said or it is not known
+    words: list[Word] | None = None     # only when asked for
 
 
 @dataclass

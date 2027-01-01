@@ -101,14 +101,14 @@ def split_at_pauses(path: Path, max_seconds: float) -> list[tuple[int, int]]:
 
 
 # Scripts written without spaces: Thai, Lao, Khmer, Burmese, Japanese, Chinese and full-width punctuation.
-_NO_SPACES = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]")
+NO_SPACES = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]")
 
 
 def join_text(parts: list[str]) -> str:
     """Join the transcripts of consecutive pieces, with a space where the script uses spaces."""
     out = ""
     for p in filter(None, parts):
-        out += p if not out or _NO_SPACES.match(out[-1]) or _NO_SPACES.match(p) else f" {p}"
+        out += p if not out or NO_SPACES.match(out[-1]) or NO_SPACES.match(p) else f" {p}"
     return out
 
 

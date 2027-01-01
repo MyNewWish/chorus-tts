@@ -70,7 +70,7 @@ For the smoke tests and what counts as done, see [AGENTS.md → Verification](AG
    Options:
    * `-NoPush` / `NO_PUSH=1` builds and tags without pushing.
    * `-Full` / `FULL=1` bakes every engine in and tags `:full`, `:<version>-full`, `:<sha>-full`.
-   * `-ExtraEngines "chatterbox piper"` / `EXTRA_ENGINES=...` bakes only those envs in (names: `core chatterbox indextts cosyvoice f5 piper breezyvoice stableaudio qwen3asr`; `core` is Qwen3 and Kokoro).
+   * `-ExtraEngines "chatterbox piper"` / `EXTRA_ENGINES=...` bakes only those envs in (names: `core chatterbox indextts cosyvoice f5 piper breezyvoice stableaudio qwen3asr whisper onnxasr`; `core` is Qwen3 and Kokoro).
    * `-Image docker.io/<user>/chorus-tts` / `IMAGE=...` uses another registry.
 
 3. **Check it** on any GPU host with `docker compose pull && docker compose up -d`.

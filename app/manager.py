@@ -95,6 +95,9 @@ STABILITY = License(
     "Stability AI Community License", "https://stability.ai/license", consent=True,
     summary="Free for research and non-commercial use, and for commercial use by people and organizations with "
             "less than USD 1 million in annual revenue. Above that you need an Enterprise license.")
+ASR_SAMPLE = "Hello! This sentence checks that speech is turned into text."
+QWEN_ALIGNER = Weights("Qwen/Qwen3-ForcedAligner-0.6B")     # word times; both sizes of Qwen3-ASR use it
+ONNX_ASR_FILES = ("config.json", "vocab.txt", "README.md", "LICENSE*")
 CATALOG: dict[str, EngineEntry] = {e.name: e for e in [
     EngineEntry("qwen3", "worker", "Qwen3-TTS", env="core",
                 licenses=(License("Apache-2.0", "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base"),),
@@ -160,8 +163,36 @@ CATALOG: dict[str, EngineEntry] = {e.name: e for e in [
                 sample="A wooden door creaks open slowly, then slams shut"),
     EngineEntry("qwen3-asr", "worker", "Qwen3-ASR 1.7B", env="qwen3asr",
                 licenses=(License("Apache-2.0", "https://huggingface.co/Qwen/Qwen3-ASR-1.7B"),),
-                weights=(Weights("Qwen/Qwen3-ASR-1.7B"),),
-                sample="Hello! This sentence checks that speech is turned into text."),
+                weights=(Weights("Qwen/Qwen3-ASR-1.7B"), QWEN_ALIGNER), sample=ASR_SAMPLE),
+    EngineEntry("qwen3-asr-0.6b", "worker", "Qwen3-ASR 0.6B", env="qwen3asr",
+                licenses=(License("Apache-2.0", "https://huggingface.co/Qwen/Qwen3-ASR-0.6B"),),
+                weights=(Weights("Qwen/Qwen3-ASR-0.6B"), QWEN_ALIGNER), sample=ASR_SAMPLE),
+    EngineEntry("whisper-turbo", "worker", "Whisper turbo", env="whisper",
+                licenses=(License("MIT", "https://huggingface.co/openai/whisper-large-v3-turbo"),),
+                weights=(Weights("deepdml/faster-whisper-large-v3-turbo-ct2"),), sample=ASR_SAMPLE),
+    EngineEntry("whisper-large-v3", "worker", "Whisper large-v3", env="whisper",
+                licenses=(License("MIT", "https://huggingface.co/openai/whisper-large-v3"),),
+                weights=(Weights("Systran/faster-whisper-large-v3"),), sample=ASR_SAMPLE),
+    EngineEntry("whisper-small", "worker", "Whisper small", env="whisper",
+                licenses=(License("MIT", "https://huggingface.co/openai/whisper-small"),),
+                weights=(Weights("Systran/faster-whisper-small"),), sample=ASR_SAMPLE),
+    EngineEntry("parakeet", "worker", "Parakeet TDT 0.6B v3", env="onnxasr",
+                licenses=(License("CC-BY-4.0", "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3"),),
+                weights=(Weights("istupakov/parakeet-tdt-0.6b-v3-onnx", allow_patterns=(
+                    *ONNX_ASR_FILES, "encoder-model.int8.onnx", "decoder_joint-model.int8.onnx")),),
+                notice="Model by NVIDIA, converted to ONNX by istupakov.", sample=ASR_SAMPLE),
+    EngineEntry("cohere-nano", "worker", "Cohere Transcribe 2 Nano", env="onnxasr",
+                licenses=(License("Apache-2.0", "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano"),),
+                weights=(Weights("istupakov/cohere-transcribe-2.0-nano-onnx", allow_patterns=(
+                    *ONNX_ASR_FILES, "encoder-model.int8.onnx", "decoder-model.int8.onnx", "alignment.json")),),
+                sample=ASR_SAMPLE),
+    EngineEntry("sensevoice", "worker", "SenseVoice Small", env="onnxasr",
+                licenses=(License("FunASR Model License 1.1",
+                                  "https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE", consent=True,
+                                  summary="Free to use, change and share when you name the source and the authors and "
+                                          "keep the model name."),),
+                weights=(Weights("istupakov/sensevoice-small-onnx", allow_patterns=(*ONNX_ASR_FILES, "model.int8.onnx")),),
+                notice="Model by FunAudioLLM (Alibaba Group), converted to ONNX by istupakov.", sample=ASR_SAMPLE),
 ]}
 
 
@@ -247,18 +278,23 @@ def env_dir(env: str) -> Path | None:
 
 def is_installed(name: str) -> bool:
     """Whether an engine's program is there. Engines that share an env also need their own weights to
-    count, or installing one would make the other look installed."""
+    count, or installing one would make the other look installed. Weights that engines share do not count."""
     e = CATALOG[name]
     if e.kind != "worker":
         return True
     if env_dir(e.env) is None:  # type: ignore[arg-type]
         return False
-    return not _sharing(e) or any(weights_ready(w) for w in e.weights)
+    return not _sharing(e) or any(weights_ready(w) for w in e.weights if not _weights_users(w, e))
 
 
 def _sharing(e: EngineEntry) -> list[str]:
     """Other engines that run in the same env."""
     return [x.name for x in CATALOG.values() if x.env == e.env and x.name != e.name]
+
+
+def _weights_users(w: Weights, e: EngineEntry) -> list[str]:
+    """Other engines that load the same weights."""
+    return [x.name for x in CATALOG.values() if w in x.weights and x.name != e.name]
 
 
 def weights_ready(w: Weights) -> bool:
@@ -359,6 +395,7 @@ class EngineManager:
     def __init__(self) -> None:
         self.jobs: dict[str, Job] = {}
         self.active: dict[str, Job] = {}      # engine -> running job
+        self._repo_locks = collections.defaultdict(asyncio.Lock)
         self._env_locks = collections.defaultdict(asyncio.Lock)  # engines sharing an env take turns
         try:  # last Verify result per engine, kept across restarts
             self.verify_results: dict[str, dict] = json.loads(VERIFY_FILE.read_text("utf-8"))
@@ -396,7 +433,8 @@ class EngineManager:
                 state = "complete"
             else:
                 state = "present" if size > 0 else "missing"
-            items.append({"repo": w.repo, "state": state, "bytes": size, "path": str(p)})
+            items.append({"repo": w.repo, "state": state, "bytes": size, "path": str(p),
+                          "shared": self._in_use_elsewhere(w, entry)})
         if not items:
             state = "none"
         elif all(i["state"] == "complete" for i in items):
@@ -405,7 +443,12 @@ class EngineManager:
             state = "missing"
         else:
             state = "partial"
-        return {"state": state, "bytes": sum(i["bytes"] for i in items), "repos": items, "note": entry.weights_note}
+        return {"state": state, "bytes": sum(i["bytes"] for i in items if not i["shared"]), "repos": items, "note": entry.weights_note}
+
+    def _in_use_elsewhere(self, w: Weights, e: EngineEntry) -> bool:
+        """Being installed counts too, as for the env. Being uninstalled does not, or both would keep them."""
+        action = {n: self.active[n].action if n in self.active else None for n in _weights_users(w, e)}
+        return any(a == "install" or a != "uninstall" and is_installed(n) for n, a in action.items())
 
     @staticmethod
     def _removable(e: EngineEntry, d: Path | None) -> bool:
@@ -540,6 +583,10 @@ class EngineManager:
         workers = settings.hf_download_workers
 
         async def fetch(w: Weights) -> None:
+            async with self._repo_locks[w.repo]:        # engines that share weights can be installed together
+                await fetch_repo(w)
+
+        async def fetch_repo(w: Weights) -> None:
             # Files within a repo download max_workers at a time; with hf_xet installed, large
             # files are also fetched as parallel chunks. All repos of an engine run concurrently.
             target = w.path()
@@ -718,6 +765,8 @@ class EngineManager:
             engine.reset_cache()
         freed = 0
         for w in e.weights:
+            if self._in_use_elsewhere(w, e):
+                continue
             p = w.path()
             freed += _du(p)
             await asyncio.to_thread(shutil.rmtree, p, True)

@@ -15,7 +15,7 @@ from .config import settings
 from .disconnect import until_disconnect
 from .engines.worker import BusyError
 from .schemas import (BatchRequest, BatchResponse, BatchResultItem, SoundBatchRequest, SoundRequest, SpeechRequest)
-from .service import FileTooLarge, SpeechOutput, UserError, service
+from .service import TIMED_FORMATS, FileTooLarge, SpeechOutput, UserError, check_transcript_format, service
 
 router = APIRouter()
 TRANSCRIPTIONS = "/v1/audio/transcriptions"
@@ -95,18 +95,31 @@ async def create_transcription(
     url: str | None = Form(None, description="Instead of file: link to a video or podcast episode (needs the yt-dlp add-on)"),
     model: str | None = Form(None, description="whisper-1 (-> the default ASR engine), or an ASR model from /v1/models"),
     language: str | None = Form(None, description="e.g. en, zh, Japanese. Detected when omitted"),
-    response_format: str = Form("json", description="json or text"),
+    response_format: str = Form("json", description="json, text, srt, vtt or verbose_json"),
+    timestamp_granularities: list[str] | None = Form(
+        None, alias="timestamp_granularities[]", description="For verbose_json: segment (default) and/or word"),
 ):
     """Speech to text (OpenAI-compatible), for recordings of any length up to ASR_MAX_MINUTES."""
     try:
-        if response_format not in ("json", "text"):
-            raise UserError(f"unsupported response_format '{response_format}'. Use json or text")
-        out = await until_disconnect(request, service.transcribe(file.file if file else None, model, language, url))
+        check_transcript_format(response_format)
+        wanted = timestamp_granularities or ["segment"]
+        if unknown := set(wanted) - {"segment", "word"}:
+            raise UserError(f"unsupported timestamp_granularities {sorted(unknown)}. Use segment and word")
+        out = await until_disconnect(request, service.transcribe(
+            file.file if file else None, model, language, url, timestamps=response_format in TIMED_FORMATS))
     except Exception as e:  # noqa: BLE001
         raise http_error(e) from e
     if response_format == "text":
         return PlainTextResponse(out.text)
-    return {"text": out.text, "language": out.language, "duration": out.duration, "model": out.engine}
+    if response_format == "srt":
+        return PlainTextResponse(out.subtitles("srt"), media_type="application/x-subrip")
+    if response_format == "vtt":
+        return PlainTextResponse(out.subtitles("vtt"), media_type="text/vtt")
+    res = {"text": out.text, "language": out.language, "duration": out.duration, "model": out.engine}
+    if response_format == "verbose_json":
+        res = {"task": "transcribe", **res, **({"segments": out.segments} if "segment" in wanted else {}),
+               **({"words": out.words} if "word" in wanted else {})}
+    return res
 
 
 async def _batch(req: BatchRequest | SoundBatchRequest, run, kind: str):
@@ -182,6 +195,7 @@ async def list_voices(engine: str | None = None, language: str | None = None):
 
 @router.post("/v1/audio/voices")
 async def create_voice(
+    request: Request,
     name: str = Form(...),
     audio: UploadFile = File(..., description="3-10s clean reference clip"),
     reference_text: str | None = Form(None),
@@ -190,7 +204,8 @@ async def create_voice(
     overwrite: bool = Form(False),
 ):
     try:
-        meta = await service.create_voice(name, await audio.read(), reference_text, language, description, overwrite)
+        meta = await until_disconnect(request, service.create_voice(
+            name, await audio.read(), reference_text, language, description, overwrite))
     except Exception as e:  # noqa: BLE001
         raise http_error(e) from e
     return meta
