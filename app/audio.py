@@ -58,6 +58,29 @@ def decode_audio(data: bytes, target_sr: int | None = None) -> tuple[np.ndarray,
     return np.frombuffer(raw, dtype=np.float32).copy(), sr
 
 
+async def join_video(files: list[Path], folder: Path) -> Path:
+    """Put the picture and the sound, in one file or two, into one mp4 (mkv when mp4 cannot hold them), without
+    encoding again. Cancelling stops ffmpeg."""
+    for suffix in ("mp4", "mkv"):
+        dst = folder / f"joined.{suffix}"
+        cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
+        for f in files:
+            cmd += ["-protocol_whitelist", "file", "-i", str(f)]
+        for kind in "va":
+            for i in range(len(files)):
+                cmd += ["-map", f"{i}:{kind}:0?"]
+        proc = await asyncio.create_subprocess_exec(
+            *cmd, "-c", "copy", *(["-movflags", "+faststart"] if suffix == "mp4" else []), str(dst),
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            if await proc.wait() == 0:
+                return dst
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+    raise ValueError("could not read the downloaded video")
+
+
 async def to_asr_wav(src: Path, dst: Path, max_seconds: float) -> float:
     """Write the first audio track of an audio or video file as 16 kHz mono wav; returns its seconds.
 

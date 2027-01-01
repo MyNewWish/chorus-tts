@@ -1,4 +1,4 @@
-"""Get the audio behind a link with yt-dlp, an optional add-on on the data volume (installed from /ui).
+"""Get the audio or the video behind a link with yt-dlp, an optional add-on on the data volume (installed from /ui).
 
 yt-dlp opens whatever addresses a page names, so it only reaches the internet through a proxy in this
 process, which refuses local and private addresses on every connection, redirects included.
@@ -98,8 +98,15 @@ async def uninstall(job) -> dict:
 
 
 # --------------------------------------------------------------------------- downloading
-async def download(url: str, folder: Path) -> Path:
-    """Save the audio of the one video or episode at `url` in `folder`. Cancelling stops the download."""
+# Other protocols, such as rtmp, would go around the proxy.
+_OVER_PROXY = "[protocol~='^(http|m3u8)']"
+AUDIO = ["--format", f"ba{_OVER_PROXY}/b{_OVER_PROXY}", "--format-sort", "+res"]   # with a picture only if there is no other
+VIDEO = ["--format", f"bv*{_OVER_PROXY}+ba{_OVER_PROXY}/b{_OVER_PROXY}", "--format-sort", "res:1080,vcodec:h264,acodec:aac"]
+
+
+async def download(url: str, folder: Path, video: bool = False) -> tuple[list[Path], dict]:
+    """Save the one video or episode at `url` in `folder`: its audio, or with `video` also the picture, which can
+    be a second file. Returns the files and the `title` and `duration`. Cancelling stops the download."""
     try:
         parts = urlsplit(url.strip())
         valid = parts.scheme in ("http", "https") and parts.hostname
@@ -118,41 +125,39 @@ async def download(url: str, folder: Path) -> Path:
                 "--js-runtimes", f"quickjs:{ADDON_DIR / 'qjs'}", "--proxy", proxy.url, "--socket-timeout", "30",
                 # It would hand some streams to ffmpeg, which can open connections of its own.
                 "--ffmpeg-location", "/nonexistent",
-                # Speech needs no quality, so take the smallest picture where audio is not offered alone. Other
-                # protocols, such as rtmp, would go around the proxy.
-                "--format", "ba[protocol~='^(http|m3u8)']/b[protocol~='^(http|m3u8)']", "--format-sort", "+res",
+                *(VIDEO if video else AUDIO),
                 # Look for a second item first and stop (exit code 101) if there is one: that is a playlist.
                 "--no-playlist", "--playlist-items", "2,1", "--break-match-filters", "playlist_index<=?1",
                 "--fixup", "never", "--no-mtime",
                 "--match-filters", f"!is_live & duration<=?{minutes * 60:.0f}",
-                "--no-simulate", "--print", "pre_process:%(.{is_live,duration})j",
+                "--no-simulate", "--print", "pre_process:%(.{is_live,duration,title})j",
                 "--output", str(folder / "media.%(ext)s"), "--", url.strip()], folder, lambda: proxy.received > megabytes << 20)
     finally:
         _downloads.discard(folder)
     if proxy.received > megabytes << 20:
         raise ValueError(f"the file behind the link is too large: at most {megabytes} MB are supported (ASR_MAX_UPLOAD_MB)")
-    file = next((f for f in folder.glob("media.*") if f.suffix != ".part"), None)
-    if code == 0 and file:
-        return file
+    info = next((json.loads(line) for line in out.splitlines() if line.startswith("{")), {})
+    files = [f for f in folder.glob("media.*") if f.suffix != ".part"]
+    if code == 0 and files:
+        return files, info
     if proxy.refused:
         raise ValueError(f"the link leads to a local or private address, which is not allowed: {proxy.refused[0]}")
     if code is None:
         raise ValueError(f"the download took longer than {DOWNLOAD_SECONDS // 60} minutes")
     if code == 101:
         raise ValueError("the link is a playlist or channel; use the link of one video or episode")
-    info = next((json.loads(line) for line in out.splitlines() if line.startswith("{")), {})
     if info.get("is_live"):
         raise ValueError("live streams are not supported")
     if (info.get("duration") or 0) > minutes * 60:
         raise ValueError(f"the recording is too long: at most {minutes:g} minutes are supported (ASR_MAX_MINUTES)")
     log.warning("yt-dlp failed (%s): %s", code, err[-2000:])
-    raise ValueError(f"could not get the audio behind the link: {_reason(err)}")
+    raise ValueError(f"could not get the {'video' if video else 'audio'} behind the link: {_reason(err)}")
 
 
 def _reason(err: str) -> str:
     """yt-dlp's last error, without its hints about command line options."""
     errors = [line[7:] for line in err.splitlines() if line.startswith("ERROR: ")]
-    text = errors[-1] if errors else "no audio found"
+    text = errors[-1] if errors else "nothing found"
     return re.split(r"\s*(?:Use --|See +https?://|; please report|\(caused by)", text)[0][:300]
 
 
