@@ -106,7 +106,7 @@ Open **http://localhost:8555/ui**. The tabs are:
   * **Test** loads the engine, generates a sample and lets you play it back.
   * **Enabled / Disabled** shows or hides an engine in the API and MCP right away. Its files stay on disk.
   * **Uninstall** deletes an engine and its model to free disk space. Your cloned voices are kept.
-* **Playground:** pick any installed engine. Voices: type text, choose a voice, style instructions and speed, or upload a reference clip to clone a voice. Sound effects: describe the sound. Speech to text: upload a file or record with your microphone, and get text or subtitles. Browsers allow the microphone only on `localhost` or `https` pages.
+* **Playground:** pick any installed engine. Voices: type text, choose a voice, style instructions and speed, or upload a reference clip to clone a voice. Sound effects: describe the sound. Speech to text: upload a file, record with your microphone or paste a link, and get text or subtitles. Browsers allow the microphone only on `localhost` or `https` pages.
 * **Jobs:** past installs and tests with their logs. **Clear logs and generated audio** deletes those logs, all generated audio files and downloaded videos; engines, models and cloned voices are kept. Generated files are also deleted by themselves after a day.
 * **Connect:** ready-to-paste setup for Claude Code, Claude Desktop, Cursor, VS Code and curl, with a **Test connection** button.
 
@@ -278,7 +278,7 @@ curl localhost:8555/v1/audio/transcriptions -F file=@talk.mp4 -F response_format
 
 **Long recordings** are cut at pauses, transcribed in pieces (up to 3 minutes, or 30 seconds with some engines) and returned as one text. Other engines get their turn in between. The answer comes when everything is done, so give your client a long timeout (the OpenAI client stops after 10 minutes by default). Closing the connection stops the work; a cancel message sent over MCP does not. The limits are 4 hours and 2 GB; change them with `ASR_MAX_MINUTES` and `ASR_MAX_UPLOAD_MB`.
 
-**From a link:** click **Install** under **yt-dlp** on the Engines tab of `/ui` (about 45 MB). [yt-dlp](https://github.com/yt-dlp/yt-dlp) knows YouTube and many other sites. Then paste a link on the same card, or try the test link, and choose **Get text** or **Download video**. Over the API, send `url` instead of `file`:
+**From a link:** click **Install** under **yt-dlp** on the Engines tab of `/ui` (about 45 MB). [yt-dlp](https://github.com/yt-dlp/yt-dlp) knows YouTube and many other sites. Then paste a link on the same card, or try the test link, and choose **Get text** or **Download video**. The switch on the card turns links off without uninstalling anything. Over the API, send `url` instead of `file`:
 
 ```bash
 curl localhost:8555/v1/audio/transcriptions -F url="https://www.youtube.com/watch?v=jNQXAC9IVRw"
@@ -290,7 +290,7 @@ To download the video instead (up to 1080p, as mp4 where possible):
 curl localhost:8555/v1/video/downloads -F url="https://www.youtube.com/watch?v=jNQXAC9IVRw"
 ```
 
-The answer has the `url` of the file, its `title`, `duration` and `bytes`. The file is deleted after a day (`OUTPUT_TTL_SECONDS`).
+The answer has the `url` of the file, its `title`, `duration` and `bytes`. The file is deleted after a day (`OUTPUT_TTL_SECONDS`). Until then, `/v1/audio/transcriptions` also takes this link as `url`, like that of any file the server made.
 
 One video or episode at a time: no playlists, livestreams, or videos that need a login. The length and size limits above apply. Links to local or private network addresses are refused. Sites change often; if one stops working, click **Update**. Only download what you are allowed to.
 

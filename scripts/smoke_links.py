@@ -89,6 +89,15 @@ assert sorted(s["codec_type"] for s in p) == ["audio", "video"] and all(15 < flo
 assert has_video_tool()
 out = rpc("tools/call", name="download_video", arguments={"url": ZOO})
 assert json.loads(out["content"][0]["text"])["url"].endswith(".mp4"), out
+for own in (v["url"], "http://example.com/files/" + v["url"].rsplit("/", 1)[-1]):     # whatever address clients use
+    r = link(own)
+    assert r.status_code == 200 and "elephants" in r.json()["text"].lower(), r.text
+    out = rpc("tools/call", name="transcribe", arguments={"audio": own})
+    assert "elephants" in out["content"][0]["text"].lower(), out
+assert c.get("/files/" + v["url"].rsplit("/", 1)[-1]).status_code == 200, "transcribing must not delete the file"
+r = link("/files/" + "0" * 32 + ".mp4")
+assert r.status_code == 400 and "no longer" in r.text, r.text
+print("ok text of a file that is already on the server")
 r = video("http://127.0.0.1:8000/files/x.mp4")
 assert r.status_code == 400 and "private address" in r.text, r.text
 print("ok video file, and MCP:", v, [s["codec_name"] for s in p])
@@ -108,6 +117,17 @@ assert r.status_code == 400 and "url" in r.text, r.text
 r = c.post(PATH, data={"model": ENG, "url": ZOO}, files={"file": ("a.wav", b"x")})
 assert r.status_code == 400 and "url" in r.text, r.text
 print("ok clear errors")
+
+try:
+    assert c.post(ADDON + "/enabled", json={"enabled": False}).status_code == 200 and not c.get(ADDON).json()["enabled"]
+    rejected(ZOO, "disabled")
+    r = video(ZOO)
+    assert r.status_code == 400 and "disabled" in r.text and not has_video_tool(), r.text
+    assert link(v["url"]).status_code == 200, "files on the server do not need the add-on"
+finally:
+    c.post(ADDON + "/enabled", json={"enabled": True})
+assert has_video_tool()
+print("ok disable and enable")
 
 assert not job("DELETE")["installed"]
 rejected(ZOO, "/ui")
