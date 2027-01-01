@@ -17,6 +17,7 @@ from .admin import ui_router
 from .api import TRANSCRIPTIONS, http_error, router
 from .config import settings
 from .mcp_server import build_http_app, mcp
+from .history import history
 from .service import FileTooLarge, check_asr_size, service
 
 # force: importing the MCP server has already configured logging, without time or logger name.
@@ -29,6 +30,7 @@ mcp_app = build_http_app()  # serves /mcp
 
 @contextlib.asynccontextmanager
 async def lifespan(_: FastAPI):
+    history.open()
     await service.startup()
     cleanup = asyncio.create_task(service.cleanup_loop())
     async with mcp.session_manager.run():
@@ -36,6 +38,7 @@ async def lifespan(_: FastAPI):
         yield
     cleanup.cancel()
     await service.shutdown()
+    history.close()
 
 
 app = FastAPI(title="chorus-tts", version="1.0.0", lifespan=lifespan,

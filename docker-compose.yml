@@ -23,6 +23,7 @@ services:
       BATCH_WAIT_MS: ${BATCH_WAIT_MS:-30}
       ASR_MAX_MINUTES: ${ASR_MAX_MINUTES:-240}           # longest recording to transcribe
       ASR_MAX_UPLOAD_MB: ${ASR_MAX_UPLOAD_MB:-2048}      # largest file to transcribe
+      HISTORY: ${HISTORY:-true}                       # false: do not keep a list of what was created
       ASR_CPU_THREADS: ${ASR_CPU_THREADS:-4}             # CPU cores for speech to text on the CPU
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:${CHORUS_PORT:-8555}}  # how clients reach the server (file links)
       API_KEY: ${API_KEY:-}                              # set to require Bearer auth on /v1, /admin and /mcp

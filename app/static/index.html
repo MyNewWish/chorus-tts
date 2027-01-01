@@ -46,6 +46,8 @@
   nav.tabs button.active { background: var(--accent-weak); border-color: var(--accent); color: var(--accent); }
   .grid > div { display: contents; }
   .filter { margin-bottom: 14px; }
+  .hist { display: grid; gap: 6px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+  .hist:last-child { border: 0; padding: 0; }
   .filter button { border-radius: 999px; padding: 4px 12px; font-size: 13px; }
   .filter button[aria-pressed="true"] { background: var(--accent-weak); border-color: var(--accent); color: var(--accent); }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 14px; }
@@ -101,7 +103,8 @@
   <nav class="tabs">
     <button data-tab="engines" class="active">Engines</button>
     <button data-tab="playground">Playground</button>
-    <button data-tab="jobs">Jobs</button>
+    <button data-tab="history">History</button>
+    <button data-tab="jobs">Installs &amp; tests</button>
     <button data-tab="connect">Connect (MCP &amp; API)</button>
   </nav>
 
@@ -140,8 +143,16 @@
     </div>
   </section>
 
+  <section id="tab-history" hidden>
+    <div class="card" style="margin-bottom:14px"><div class="row"><b id="hist-sum" class="grow"></b><button id="hist-refresh">Refresh</button><button id="hist-clear" class="danger">Delete all files and history</button></div>
+      <div class="muted" id="hist-note"></div></div>
+    <div class="row filter" id="hist-filter" role="group" aria-label="Filter the history by type"></div>
+    <div id="hist-list" class="card" hidden></div>
+    <div class="row" id="hist-pages" style="margin-top:14px;justify-content:center" hidden><button data-p="first">First</button><button data-p="prev">Previous</button><span id="hist-page" class="muted" role="status"></span><button data-p="next">Next</button><button data-p="last">Last</button></div>
+  </section>
+
   <section id="tab-jobs" hidden>
-    <div class="row" style="margin-bottom:14px"><button id="clear">Clear logs and generated audio</button><span id="clear-status" class="muted"></span></div>
+    <div class="row" style="margin-bottom:14px"><button id="clear">Clear logs</button><span id="clear-status" class="muted"></span></div>
     <div id="jobs"></div>
   </section>
 
@@ -255,8 +266,9 @@ async function copyText(text) {
 // ------------------------------------------------------------------ tabs
 document.querySelectorAll("nav.tabs button").forEach(b => b.onclick = () => {
   document.querySelectorAll("nav.tabs button").forEach(x => x.classList.toggle("active", x === b));
-  ["engines", "playground", "jobs", "connect"].forEach(t => $("#tab-" + t).hidden = t !== b.dataset.tab);
+  ["engines", "playground", "history", "jobs", "connect"].forEach(t => $("#tab-" + t).hidden = t !== b.dataset.tab);
   if (b.dataset.tab === "jobs") loadJobs();
+  if (b.dataset.tab === "history") loadHistory();
   if (b.dataset.tab === "connect") renderConnect();
 });
 
@@ -567,23 +579,80 @@ async function openLog(id) {
 }
 $("#l-close").onclick = () => { clearTimeout(logTimer); $("#logdlg").close(); };
 
+const HIST = { speech: "Speech", sound: "Sound effects", transcript: "Speech to text", video: "Videos" };
+const HIST_ROWS = 50;
+let histKind = "", histPage = 1, histPages = 1;
+
+async function loadHistory(page = histPage) {
+  const q = new URLSearchParams({ page, limit: HIST_ROWS }); if (histKind) q.set("kind", histKind);
+  try {
+    const h = await api("/admin/history?" + q).then(r => r.json());
+    const count = (n, one) => `${n.toLocaleString()} ${one}${n === 1 ? "" : "s"}`, { audio, video } = h.files, hours = Math.round(h.keep_seconds / 360) / 10;
+    $("#hist-sum").textContent = audio.files + video.files ? `Generated files: ${count(audio.files, "audio file")} (${gb(audio.bytes)}), ${count(video.files, "video")} (${gb(video.bytes)})` : "No generated files on the server.";
+    $("#hist-note").textContent = `Files and history are deleted by themselves after ${hours} hours, also after a restart. Speech made in the Playground or over the API is sent back and not saved here; only its text is listed.`;
+    $("#hist-clear").disabled = !h.enabled && !(audio.files + video.files);
+    const all = Object.values(h.counts).reduce((a, b) => a + b, 0), button = (k, label, n) => `<button data-kind="${k}" aria-pressed="${k === histKind}">${label} (${n.toLocaleString()})</button>`;
+    $("#hist-filter").innerHTML = h.enabled ? button("", "All", all) + Object.keys(HIST).filter(k => h.counts[k] || k === histKind).map(k => button(k, HIST[k], h.counts[k] || 0)).join("") : "";
+    histPages = Math.max(1, Math.ceil((histKind ? h.counts[histKind] || 0 : all) / HIST_ROWS));
+    if (page > histPages) return loadHistory(histPages);     // the last entries of this page were deleted
+    histPage = page;
+    $("#hist-page").textContent = `Page ${page} of ${histPages.toLocaleString()}`;
+    $("#hist-pages").hidden = histPages < 2;
+    $("#hist-pages").querySelectorAll("button").forEach(b => b.disabled = ["first", "prev"].includes(b.dataset.p) ? page === 1 : page === histPages);
+    $("#hist-list").innerHTML = h.data.map(histRow).join("") || `<p class="muted">${h.enabled ? "Nothing yet." : "The history is turned off (HISTORY=false)."}</p>`;
+    $("#hist-list").hidden = false;
+  } catch (err) { $("#hist-list").innerHTML = `<p class="err">${esc(err.message)}</p>`; $("#hist-list").hidden = false; }
+}
+
+function histRow(x) {
+  const name = (engines.find(e => e.name === x.engine) || {}).title || x.engine || "", video = x.kind === "video";
+  const file = x.url ? `${video ? `<video controls preload="none" src="${esc(x.url)}" style="max-width:100%;max-height:260px"></video>` : `<audio controls preload="none" src="${esc(x.url)}"></audio>`}` : "";
+  return `<div class="hist" data-id="${x.id}">
+    <div class="row"><span class="chip ${x.error ? "bad" : "info"}">${esc(HIST[x.kind] || x.kind)}${x.error ? " failed" : ""}</span><span class="muted grow">${[new Date(x.at * 1000).toLocaleString(), esc(name), x.source === "mcp" ? "MCP" : "API or Playground", x.seconds && `${x.seconds.toFixed(1)} s`].filter(Boolean).join(" · ")}</span>
+      ${x.url ? `<a href="${esc(x.url)}" download>Download</a>` : ""}${x.text ? `<button data-h="copy">Copy text</button>` : ""}<button data-h="delete">Delete</button></div>
+    ${x.link ? `<div class="muted" style="overflow-wrap:anywhere">${esc(x.link)}</div>` : ""}
+    ${x.text ? `<div style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(x.text)}${x.cut ? "…" : ""}</div>` : ""}
+    ${x.error ? `<div class="err">${esc(x.error)}</div>` : ""}${file}</div>`;
+}
+
+$("#hist-refresh").onclick = () => loadHistory();
+$("#hist-pages").onclick = async (ev) => {
+  const p = ev.target.dataset.p; if (!p) return;
+  await loadHistory({ first: 1, prev: histPage - 1, next: histPage + 1, last: histPages }[p]);
+  $("#tab-history").scrollIntoView();
+};
+$("#hist-filter").onclick = (ev) => { const b = ev.target.closest("button"); if (b) { histKind = b.dataset.kind; loadHistory(1); } };
+$("#hist-list").onclick = async (ev) => {
+  const b = ev.target.closest("button[data-h]"); if (!b) return;
+  const row = b.closest(".hist"), path = `/admin/history/${row.dataset.id}`;
+  try {
+    if (b.dataset.h === "copy") { await copyText((await api(path).then(r => r.json())).text); b.textContent = "Copied"; setTimeout(() => b.textContent = "Copy text", 1200); }
+    else { b.disabled = true; await api(path, { method: "DELETE" }); loadHistory(); }
+  } catch (err) { alert(err.message); loadHistory(); }
+};
+$("#hist-clear").onclick = async () => {
+  if (!confirm("Delete all generated audio, downloaded videos and the history? Links given out earlier stop working, and this cannot be undone.\n\nEngines, models and cloned voices are kept.")) return;
+  try { await api("/admin/history", { method: "DELETE" }); } catch (err) { alert(err.message); }
+  loadHistory();
+};
+
 async function loadJobs() {
   try {
     const j = await api("/admin/jobs").then(r => r.json());
     $("#jobs").innerHTML = j.data.length ? `<div class="card">${j.data.map(x => `<div class="row" style="justify-content:space-between;border-bottom:1px solid var(--line);padding:6px 0">
       <span><b>${esc(x.engine)}</b> · ${esc(x.action)} · <span class="muted">${new Date(x.started * 1000).toLocaleString()}</span></span>
       <span class="row"><span class="chip ${x.status === "succeeded" ? "ok" : x.status === "failed" ? "bad" : x.status === "running" ? "info" : ""}">${esc(x.status)}</span><button data-job="${x.id}">Log</button></span></div>`).join("")}</div>`
-      : `<p class="muted">No jobs yet.</p>`;
+      : `<p class="muted">No installs, updates or tests since the server started.</p>`;
     $("#jobs").querySelectorAll("button[data-job]").forEach(b => b.onclick = () => openLog(b.dataset.job));
   } catch (err) { $("#jobs").innerHTML = `<p class="err">${esc(err.message)}</p>`; }
 }
 
 $("#clear").onclick = async () => {
-  if (!confirm("Delete all generated audio, downloaded videos and the logs of finished jobs? Download links given out earlier stop working, and this cannot be undone.\n\nEngines, models and cloned voices are kept.")) return;
+  if (!confirm("Delete the logs of finished installs and tests? Generated files are kept; you can delete them on the History tab.")) return;
   $("#clear").disabled = true;
   try {
-    const r = await api("/admin/clear", { method: "POST" }).then(r => r.json());
-    $("#clear-status").textContent = `Deleted: audio files ${r.files} (${gb(r.bytes)}), job logs ${r.jobs}.`;
+    const r = await api("/admin/jobs", { method: "DELETE" }).then(r => r.json());
+    $("#clear-status").textContent = `Deleted ${r.jobs} logs.`;
   } catch (err) { $("#clear-status").textContent = err.message; }
   $("#clear").disabled = false;
   loadJobs(); refresh();

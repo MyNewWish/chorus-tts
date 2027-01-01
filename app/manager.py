@@ -725,8 +725,11 @@ class EngineManager:
             raise
 
     async def _verify(self, job: Job, service, e: EngineEntry, public: str, t0: float) -> dict:
+        from .history import source
         from .schemas import SoundRequest, SpeechRequest
         from .service import SpeechOutput
+
+        source.set("test")      # this job's own task: nothing else is affected
 
         await service.engines[e.name].load()
         load_s = time.time() - t0

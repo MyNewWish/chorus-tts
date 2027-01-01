@@ -18,6 +18,7 @@ from .audio import fetch_audio_source, load_audio_source
 from .config import settings
 from .disconnect import until_disconnect
 from .engines.worker import BusyError
+from .history import source
 from .schemas import SoundRequest, SpeechRequest
 from .service import PUBLIC_MODEL_NAMES, TIMED_FORMATS, TTSService, check_transcript_format, service
 
@@ -85,6 +86,7 @@ class ChorusMCP(MCPServer):
             details.append(f"items={len(arguments['items'])}")
         call = " ".join([f"{name!r:.80}", *details])
         log.info("tool %s started", call)
+        source.set("mcp")
         t0, outcome = time.monotonic(), "failed"
         try:
             result = await super().call_tool(name, arguments, context)

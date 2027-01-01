@@ -86,6 +86,8 @@ class Settings:
     # Output files served at /files (used by MCP to return links)
     output_ttl_seconds: int = int(os.getenv("OUTPUT_TTL_SECONDS", "86400"))
 
+    history: bool = _bool("HISTORY", True)      # list what was created, with its text, in /ui
+
     def qwen_model_ids(self) -> dict[str, str]:
         size = self.qwen_size
         ids = {

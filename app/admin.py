@@ -4,8 +4,9 @@ from __future__ import annotations
 import asyncio
 import shutil
 from pathlib import Path
+from typing import Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, SecretStr
 
@@ -13,6 +14,7 @@ from . import links
 from .config import settings
 from .engines.worker import WorkerProcessEngine, gpu_memory
 from .engines.worker import manager as workers
+from .history import KINDS, history
 from .manager import (CATALOG, apply_hf_token, consent_given, give_consent, manager, remove_hf_token, revoke_consent,
                       save_hf_token)
 from .service import service
@@ -231,10 +233,59 @@ async def ytdlp_uninstall():
 
 @router.post("/clear")
 async def clear():
-    """Delete all generated audio and the logs of finished jobs. Engines, models and cloned voices are kept."""
+    """Delete all generated files, the history and the logs of finished jobs. Engines, models and cloned voices are kept."""
+    return {**await clear_history(), **await clear_jobs()}
+
+
+@router.get("/history")
+async def get_history(kind: Literal[KINDS] | None = None, page: int = Query(1, ge=1, le=10**6), limit: int = Query(50, ge=1, le=200)):
+    """What was created, newest first, with a summary of the generated files. `counts` has the number of entries per kind."""
+    _guard()        # it shows what people wrote and said
+    entries = history.page(kind, page, limit)
+    for e in entries:
+        path = settings.outputs_dir / e["file"] if e["file"] else None
+        e["url"] = f"/files/{e['file']}" if path and path.is_file() else None
+    return {"enabled": settings.history, "keep_seconds": settings.output_ttl_seconds, "counts": history.counts(),
+            "files": await asyncio.to_thread(service.output_summary), "data": entries}
+
+
+@router.delete("/history")
+async def clear_history():
+    """Delete all generated files and the history."""
     _guard()
     files, size = await asyncio.to_thread(service.clear_outputs)
-    return {"files": files, "bytes": size, "jobs": manager.clear_jobs()}
+    history.clear()
+    return {"files": files, "bytes": size}
+
+
+def _history_entry(entry: int) -> dict:
+    _guard()
+    if (e := history.get(entry)) is None:
+        raise HTTPException(404, "not in the history")
+    return e
+
+
+@router.get("/history/{entry}")
+async def get_history_entry(entry: int):
+    """One entry with its whole text."""
+    return _history_entry(entry)
+
+
+@router.delete("/history/{entry}")
+async def delete_history_entry(entry: int):
+    """Delete an entry and its file."""
+    e = _history_entry(entry)
+    if e["file"]:
+        (settings.outputs_dir / e["file"]).unlink(missing_ok=True)
+    history.remove(entry)
+    return {"deleted": entry}
+
+
+@router.delete("/jobs")
+async def clear_jobs():
+    """Delete the logs of finished jobs."""
+    _guard()
+    return {"jobs": manager.clear_jobs()}
 
 
 @router.get("/jobs")
