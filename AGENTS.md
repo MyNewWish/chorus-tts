@@ -93,13 +93,13 @@ Write test output (wav/mp3) to a scratch directory, never into the repo.
 ## Adding an engine
 
 1. **Pick the kind.** Anything that runs a model is a worker. Only an online service with light dependencies is in-process.
-2. **Worker env.** Write `scripts/engines/<env>.sh` with `begin_env`, `clone_repo` if needed, pinned installs, and `finish_env`. Add `<env>` to the full variant's `extra` list in `.github/workflows/publish.yml` and to the `-Full`/`FULL=1` lists in `scripts/publish.ps1` and `scripts/publish.sh`. Done when `POST /admin/engines/<name>/install` succeeds.
+2. **Worker env.** Add its measured size to `ENV_GB` in `app/manager.py`. Write `scripts/engines/<env>.sh` with `begin_env`, `clone_repo` if needed, pinned installs, and `finish_env`. Add `<env>` to the full variant's `extra` list in `.github/workflows/publish.yml` and to the `-Full`/`FULL=1` lists in `scripts/publish.ps1` and `scripts/publish.sh`. Done when `POST /admin/engines/<name>/install` succeeds.
 3. **Worker script.** Write `workers/<name>_worker.py`: subclass `WorkerEngine`, implement `load`, `synth` and `voices`, and call `serve(...)`. `voices()` must work without loading the model, because `--list-voices` uses it. Read model knobs from `item["options"]`. Set `stereo` for a sound engine. Keep the model in plain attributes, so that parking finds it.
 4. **Register it.** This step is done when the engine appears in `GET /v1/models` with correct metadata. To get there:
    - Add a `WorkerSpec` in `app/engines/worker.py` with `languages`, `license`, `clone`, `instructions`, `cwd` and `gpu_gb` (for sound: `kind` and `max_seconds`; ASR: use `_asr()`, with `piece_seconds`, and `two_passes` if word times need a second pass).
    - Add the `model` aliases to `MODEL_ALIASES` and `PUBLIC_MODEL_NAMES` in `app/service.py`.
    - Add the engine name to the `ENGINES` default in `app/config.py` and `docker-compose.yml`.
-   - Add an `EngineEntry` to `CATALOG` in `app/manager.py` with its licenses, weight repos, a sample sentence, and `extras` for anything it downloads outside those repos, so Uninstall removes it.
+   - Add an `EngineEntry` to `CATALOG` in `app/manager.py` with its licenses, weight repos with their size (`gb`, shown in `/ui` before the install), a sample sentence, and `extras` for anything it downloads outside those repos, so Uninstall removes it.
 5. **Surface it.** Add its `options` to `OPTION_HINTS` in `app/mcp_server.py` if it has any (model names in the MCP tool descriptions fill in by themselves), then update the README engine table and license line, and `TEXT`/`CLONE`/`SOUND` in `scripts/smoke_extra.py` (ASR engines: `scripts/smoke_asr.py`, with the engine as third argument).
 6. **Verify** as described in Verification, running `smoke_extra.py` (or `smoke_asr.py` for an ASR engine) with the new engine's name.
 

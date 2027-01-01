@@ -298,6 +298,14 @@ function installState(e) {
   if (!e.env.installed) return "missing";
   return weights ? "ready" : "broken";
 }
+// What Install would still need, e.g. "about 3.0 GB: 1.4 GB program files, 1.6 GB model".
+function diskNeed(e) {
+  const s = e.install_size;
+  if (!s || s.program_gb === null || s.model_gb === null) return "";
+  const size = (n) => gb(n * 1e9), total = `about ${size(s.program_gb + s.model_gb)}`;
+  if (!s.program_gb) return s.model_gb ? `${total} for the model` : "";
+  return s.model_gb ? `${total}: ${size(s.program_gb)} program files, ${size(s.model_gb)} model` : total;
+}
 const canUninstall = (e) => e.kind === "worker" && (e.env.removable || e.weights.bytes > 0);
 const usable = (e) => e.enabled && installState(e) === "ready" && e.consent_given;
 
@@ -308,12 +316,12 @@ function renderWelcome() {
   const show = sysInfo.admin_enabled && !voices.some(e => installState(e) === "ready" || e.job);
   const option = (name, title, text) => {
     const e = voices.find(x => x.name === name && x.allowed);
-    return e ? `<div class="row" style="margin-top:8px"><button class="primary" data-act="setup" data-e="${name}">Install ${title}</button><span class="muted">${text}</span></div>` : "";
+    return e ? `<div class="row" style="margin-top:8px"><button class="primary" data-act="setup" data-e="${name}">Install ${title}</button><span class="muted">${text}${diskNeed(e) ? ` Needs ${diskNeed(e)}.` : ""}</span></div>` : "";
   };
   const html = show ? `<div class="card" style="margin-bottom:14px"><h3>Install a voice engine to get started</h3>
     <div class="desc">Engines are downloaded once and kept on your data disk. You can add or remove them at any time.</div>
     ${option("kokoro", "Kokoro", "Small and very fast, about 50 ready-made voices.")}
-    ${option("qwen3", "Qwen3-TTS", "Clones voices and follows style instructions. A bigger download, about 10 GB of models.")}</div>` : "";
+    ${option("qwen3", "Qwen3-TTS", "Clones voices and follows style instructions.")}</div>` : "";
   const box = $("#welcome");
   if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
 }
@@ -394,7 +402,8 @@ function cardHtml(e) {
     <div class="desc">${esc(e.description || "")}</div>
     <div class="chips">${status}${e.on_gpu ? `<span class="chip info">on the GPU</span>` : e.loaded && e.kind === "worker" ? `<span class="chip info" title="Loaded in system memory, not using the GPU">in memory</span>` : ""}${e.type === "sound" ? `<span class="chip info">sound effects</span>` : ""}${e.voice_clone ? `<span class="chip info">voice clone</span>` : ""}</div>
     <dl class="kv"><dt>Languages</dt><dd>${esc((e.languages || []).join(", ") || "per voice")}</dd>
-      <dt>License</dt><dd class="chips">${lic}</dd></dl>
+      <dt>License</dt><dd class="chips">${lic}</dd>
+      ${state !== "ready" && diskNeed(e) ? `<dt>Disk space</dt><dd>${diskNeed(e)}</dd>` : ""}</dl>
     ${e.notice ? `<div class="notice">${esc(e.notice)}</div>` : ""}
     ${e.env && e.env.shared_with.length ? `<div class="muted">Shares its program files with ${esc(e.env.shared_with.join(", "))}.</div>` : ""}
     ${busy ? `<div class="row"><span class="spinner"></span><span>${esc(e.job.action)} running…</span><button data-act="log" data-job="${e.job.id}">View log</button>${e.job.action === "uninstall" ? "" : `<button data-act="cancel" data-job="${e.job.id}">Cancel</button>`}</div>` : ""}
