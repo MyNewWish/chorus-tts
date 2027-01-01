@@ -104,7 +104,7 @@
     <button data-tab="engines" class="active">Engines</button>
     <button data-tab="playground">Playground</button>
     <button data-tab="history">History</button>
-    <button data-tab="jobs">Jobs</button>
+    <button data-tab="jobs">Installs &amp; tests</button>
     <button data-tab="connect">Connect (MCP &amp; API)</button>
   </nav>
 
@@ -635,7 +635,7 @@ async function loadJobs() {
     $("#jobs").innerHTML = j.data.length ? `<div class="card">${j.data.map(x => `<div class="row" style="justify-content:space-between;border-bottom:1px solid var(--line);padding:6px 0">
       <span><b>${esc(x.engine)}</b> · ${esc(x.action)} · <span class="muted">${new Date(x.started * 1000).toLocaleString()}</span></span>
       <span class="row"><span class="chip ${x.status === "succeeded" ? "ok" : x.status === "failed" ? "bad" : x.status === "running" ? "info" : ""}">${esc(x.status)}</span><button data-job="${x.id}">Log</button></span></div>`).join("")}</div>`
-      : `<p class="muted">No jobs yet.</p>`;
+      : `<p class="muted">No installs, updates or tests since the server started.</p>`;
     $("#jobs").querySelectorAll("button[data-job]").forEach(b => b.onclick = () => openLog(b.dataset.job));
   } catch (err) { $("#jobs").innerHTML = `<p class="err">${esc(err.message)}</p>`; }
 }

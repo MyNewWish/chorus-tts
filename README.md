@@ -108,7 +108,7 @@ Open **http://localhost:8555/ui**. The tabs are:
   * **Uninstall** deletes an engine and its model to free disk space. Your cloned voices are kept.
 * **Playground:** pick any installed engine. Voices: type text, choose a voice, style instructions and speed, or upload a reference clip to clone a voice. Sound effects: describe the sound. Speech to text: upload a file, record with your microphone or paste a link, and get text or subtitles. Browsers allow the microphone only on `localhost` or `https` pages.
 * **History:** what was created in the last day, over MCP, the API or the Playground: when, with which engine, its text or transcript, and the error if it failed. Play, download or delete each file, or delete everything at once. The line at the top sums up the files on the server. Files and history are deleted by themselves after a day. Everyone who can open `/ui` can read these texts, so set `API_KEY` on a shared server, or `HISTORY=false` to keep no list.
-* **Jobs:** past installs and tests with their logs. The list starts empty after a restart.
+* **Installs & tests:** past installs, updates, uninstalls and tests with their logs. The list starts empty after a restart.
 * **Connect:** ready-to-paste setup for Claude Code, Claude Desktop, Cursor, VS Code and curl, with a **Test connection** button.
 
 ## Engines
