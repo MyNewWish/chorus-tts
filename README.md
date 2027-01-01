@@ -107,7 +107,8 @@ Open **http://localhost:8555/ui**. The tabs are:
   * **Enabled / Disabled** shows or hides an engine in the API and MCP right away. Its files stay on disk.
   * **Uninstall** deletes an engine and its model to free disk space. Your cloned voices are kept.
 * **Playground:** pick any installed engine. Voices: type text, choose a voice, style instructions and speed, or upload a reference clip to clone a voice. Sound effects: describe the sound. Speech to text: upload a file, record with your microphone or paste a link, and get text or subtitles. Browsers allow the microphone only on `localhost` or `https` pages.
-* **Jobs:** past installs and tests with their logs. **Clear logs and generated audio** deletes those logs, all generated audio files and downloaded videos; engines, models and cloned voices are kept. Generated files are also deleted by themselves after a day.
+* **History:** what was created in the last day, over MCP, the API or the Playground: when, with which engine, its text or transcript, and the error if it failed. Play, download or delete each file, or delete everything at once. The line at the top sums up the files on the server. Files and history are deleted by themselves after a day. Everyone who can open `/ui` can read these texts, so set `API_KEY` on a shared server, or `HISTORY=false` to keep no list.
+* **Jobs:** past installs and tests with their logs. The list starts empty after a restart.
 * **Connect:** ready-to-paste setup for Claude Code, Claude Desktop, Cursor, VS Code and curl, with a **Test connection** button.
 
 ## Engines
@@ -379,7 +380,8 @@ The compose file doesn't pass these through, so they have no effect in `.env`. S
 | `WORKER_START_TIMEOUT` | `1800` | Seconds to wait for an engine's first start (includes downloading) |
 | `MAX_CHUNK_CHARS` | `300` | Long text is split at sentence boundaries into chunks of this size |
 | `MAX_BATCH_ITEMS` | `64` | Max items in one batch request |
-| `OUTPUT_TTL_SECONDS` | `86400` | How long generated audio files are kept |
+| `OUTPUT_TTL_SECONDS` | `86400` | How long generated files and the history are kept |
+| `HISTORY` | `true` | `false` keeps no list of what was created, and deletes the existing one |
 | `CHATTERBOX_VARIANT` | `multilingual` | `multilingual`, `english` or `turbo` (turbo needs a reference voice) |
 | `PIPER_DEFAULT_VOICE` | `en_US-lessac-medium` | Default Piper voice |
 | `INDEXTTS_MODEL` / `COSYVOICE_MODEL` / `BREEZYVOICE_MODEL` / `F5_MODEL` | built-in | Use a different checkpoint |

@@ -18,6 +18,7 @@ from . import links, subtitles
 from .audio import decode_audio, encode_audio, join_video, load_audio_source, media_type, own_file, to_asr_wav
 from .config import settings
 from .engines.base import Engine, SynthRequest, SynthResult, VoiceInfo
+from .history import history
 from .schemas import SoundRequest, SpeechRequest
 from .voices import VoiceStore
 
@@ -89,6 +90,7 @@ class SpeechOutput:
     engine: str
     duration: float
     seed: int | None = None             # sound effects only
+    entry: int | None = None            # its id in the history
 
 
 @dataclass
@@ -262,7 +264,20 @@ class TTSService:
         return SpeechOutput(data=data, media_type=media_type(fmt), fmt=fmt, engine=engine,
                             duration=round(len(result.audio) / result.sample_rate, 3), seed=seed)
 
+    async def _recorded(self, kind: str, model: str | None, text: str, work, link: str | None = None):
+        """Await `work` and put it in the history, also when it fails."""
+        try:
+            return await work
+        except (Exception, asyncio.CancelledError) as e:
+            history.add(kind, model, text, link=link, error=str(e) or "cancelled")
+            raise
+
     async def speak(self, req: SpeechRequest) -> SpeechOutput:
+        out = await self._recorded("speech", req.model, req.input or "", self._speak(req))
+        out.entry = history.add("speech", out.engine, req.input, seconds=out.duration)
+        return out
+
+    async def _speak(self, req: SpeechRequest) -> SpeechOutput:
         engine, sreq = await self.build(req)
         try:
             result = await self.engines[engine].synthesize(sreq)
@@ -271,7 +286,16 @@ class TTSService:
         return await self._encode(result, req.response_format, engine)
 
     async def speak_batch(self, reqs: list[SpeechRequest]) -> list[SpeechOutput | Exception]:
-        return await self._batch(reqs, self.build)
+        return self._record_batch("speech", reqs, [r.input for r in reqs], await self._batch(reqs, self.build))
+
+    @staticmethod
+    def _record_batch(kind: str, reqs: list, texts: list[str], outs: list) -> list:
+        for req, text, out in zip(reqs, texts, outs):
+            if isinstance(out, Exception):
+                history.add(kind, req.model, text or "", error=str(out))
+            else:
+                out.entry = history.add(kind, out.engine, text, seconds=out.duration)
+        return outs
 
     def build_sound(self, req: SoundRequest) -> tuple[str, SynthRequest]:
         prompt = req.prompt.strip()
@@ -306,7 +330,7 @@ class TTSService:
         async def build(req: SoundRequest) -> tuple[str, SynthRequest]:
             return self.build_sound(req)
 
-        return await self._batch(reqs, build)
+        return self._record_batch("sound", reqs, [r.prompt for r in reqs], await self._batch(reqs, build))
 
     # ------------------------------------------------------------- speech to text
     def route_asr(self, model: str | None) -> str:
@@ -320,6 +344,12 @@ class TTSService:
 
     async def transcribe(self, audio: BinaryIO | None, model: str | None = None, language: str | None = None,
                          url: str | None = None, timestamps: bool = False) -> TranscriptOutput:
+        out = await self._recorded("transcript", model, "", self._transcribe(audio, model, language, url, timestamps), url)
+        history.add("transcript", out.engine, out.text, seconds=out.duration, link=url)
+        return out
+
+    async def _transcribe(self, audio: BinaryIO | None, model: str | None = None, language: str | None = None,
+                          url: str | None = None, timestamps: bool = False) -> TranscriptOutput:
         """audio: an open audio or video file, in any format ffmpeg reads. Or url: a link for yt-dlp, or the
         link of a file that this server made.
         timestamps: also return subtitle segments and words with their times."""
@@ -375,6 +405,11 @@ class TTSService:
 
     async def download_video(self, url: str) -> dict:
         """Save the video behind a link for yt-dlp among the generated files, which are deleted after a while."""
+        out = await self._recorded("video", "yt-dlp", "", self._download_video(url), url)
+        history.add("video", "yt-dlp", out["title"] or "", seconds=out["duration"], link=url, file=out["url"].rsplit("/", 1)[-1])
+        return out
+
+    async def _download_video(self, url: str) -> dict:
         self._check_links()
         with tempfile.TemporaryDirectory(prefix="video-") as tmp:
             try:
@@ -484,7 +519,7 @@ class TTSService:
             # Cloning is better with the transcript. Without one the voice works too, so problems are not errors.
             try:
                 with self.voices.clip(name).open("rb") as f:        # the clip as kept: it may have been cut
-                    heard = (await self.transcribe(f, language=language)).text
+                    heard = (await self._transcribe(f, language=language)).text
                 if heard:
                     meta = self.voices.set_auto_text(name, meta, heard)
             except Exception as e:  # noqa: BLE001
@@ -498,7 +533,21 @@ class TTSService:
     def save_output(self, out: SpeechOutput) -> str:
         fid = f"{uuid.uuid4().hex}.{out.fmt}"
         (settings.outputs_dir / fid).write_bytes(out.data)
+        history.set_file(out.entry, fid)
         return fid
+
+    def output_summary(self) -> dict[str, dict[str, int]]:
+        """How many generated files there are, and their size in bytes."""
+        res = {kind: {"files": 0, "bytes": 0} for kind in ("audio", "video")}
+        for p in settings.outputs_dir.iterdir():
+            try:
+                size = p.stat().st_size
+            except FileNotFoundError:       # deleted meanwhile
+                continue
+            group = res["video" if p.suffix in (".mp4", ".mkv") else "audio"]
+            group["files"] += 1
+            group["bytes"] += size
+        return res
 
     def clear_outputs(self) -> tuple[int, int]:
         """Delete all generated files; returns how many, and their size in bytes."""
@@ -515,6 +564,7 @@ class TTSService:
         while True:
             try:
                 cutoff = time.time() - settings.output_ttl_seconds
+                history.clear(before=cutoff)
                 for d in (settings.outputs_dir, settings.data_dir / "tmp" / "refs"):  # refs: clips sent to workers
                     for p in d.iterdir() if d.is_dir() else ():
                         if p.is_file() and p.stat().st_mtime < cutoff:
